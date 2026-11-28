@@ -5,35 +5,38 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LucidAdvertisementTest {
-    private val first="/home/agent/.lucid-pocket/pocket-00000000000000000000.sock"
-    private val second="/home/agent/.lucid-pocket/pocket-11111111111111111111.sock"
+    private val key="00000000000000000000"
+    private val name="p2-$key.sock"
+    private val first="/home/agent/.lucid-pocket/$name"
 
-    @Test fun routeRequiresAnExactLivePane() {
-        val ads=uniqueLucidAdvertisements(listOf(
-            LucidAdvertisement("w3:pB","OpenCode",first),LucidAdvertisement("w3:pC","Codex",second)))
-        val session=CoreSession("terminal","Lucid","live","",null,tuiLocation=TuiLocation("terminal","w3:pB","w3:tN","w3"))
-        assertEquals(first,ads["w3:pB"]?.socketPath)
-        assertTrue(lucidMatches(session,ads))
-        assertTrue(lucidMatches(session.copy(tuiLocation=session.tuiLocation?.copy(paneId="w3:pC")),ads))
-        assertFalse(lucidMatches(session.copy(tuiLocation=session.tuiLocation?.copy(paneId="w4:pB")),ads))
-        assertFalse(lucidMatches(session.copy(state="closed"),ads))
+    @Test fun registryDirectoryIsValidated() {
+        assertEquals("/home/agent/.lucid-pocket",lucidRegistryDir("/home/agent"))
+        assertEquals("/home/agent/.lucid-pocket",lucidRegistryDir("/home/agent/"))
+        assertNull(lucidRegistryDir("home/agent"))
+        assertNull(lucidRegistryDir("/home/../agent"))
+        assertNull(lucidRegistryDir("/home/./agent"))
+        assertNull(lucidRegistryDir("/home/agent\u0000"))
     }
 
-    @Test fun socketNamesAndDescriptionAreValidated() {
-        val name=first.substringAfterLast('/')
+    @Test fun onlyIndexedSocketNamesAreAccepted() {
         assertEquals(first,lucidSocketPath("/home/agent",name))
-        assertNull(lucidSocketPath("/home/../agent",name))
+        assertEquals(key,lucidIndexedSocketKey(first))
+        assertTrue(isLucidRegistrySocketName(name))
         assertNull(lucidSocketPath("/home/agent","../$name"))
         assertNull(lucidSocketPath("/home/agent","chat.sock"))
-        assertNull(lucidSocketPath("/"+ "界".repeat(40),name))
-        val row=JSONObject("""{"version":1,"paneId":"w3:pB","label":"Lucid"}""")
-        assertEquals(LucidAdvertisement("w3:pB","Lucid",first),parseLucidDescription(row,first))
-        assertNull(parseLucidDescription(row.put("paneId","w3:pB;echo bad"),first))
-        assertNull(parseLucidDescription(row.put("paneId","w3:pB").put("version",2),first))
+        assertNull(lucidSocketPath("/home/agent","p2-$key"))
+        assertNull(lucidSocketPath("/home/agent","p2-${key.drop(1)}.sock"))
+        assertNull(lucidSocketPath("/home/agent","pocket-$key.sock"))
+        assertNull(lucidSocketPath("/"+"界".repeat(40),name))
+        assertFalse(isLucidRegistrySocketName("pocket-$key.sock"))
     }
 
-    @Test fun noGuessingBetweenTwoSocketsForOnePane() {
-        assertTrue(uniqueLucidAdvertisements(listOf(
-            LucidAdvertisement("w3:pB","First",first),LucidAdvertisement("w3:pB","Second",second))).isEmpty())
+    @Test fun descriptionIsValidated() {
+        val row=JSONObject("""{"version":1,"paneId":"w3:pB","label":"Lucid"}""")
+        assertEquals(LucidAdvertisement("w3:pB","Lucid",first),parseLucidDescription(row,first))
+        assertEquals("work",parseLucidDescription(row.put("herdrSession","work"),first)?.herdrSession)
+        assertNull(parseLucidDescription(row.put("herdrSession","bad\u0000session"),first))
+        assertNull(parseLucidDescription(row.put("herdrSession","work").put("paneId","w3:pB;echo bad"),first))
+        assertNull(parseLucidDescription(row.put("paneId","w3:pB").put("version",2),first))
     }
 }

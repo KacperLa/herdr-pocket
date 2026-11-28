@@ -49,8 +49,7 @@ import org.json.JSONObject
 
 internal val lucidPaneId=Regex("[A-Za-z0-9]{1,40}:p[A-Za-z0-9]{1,40}")
 internal data class LucidAdvertisement(val paneId:String,val label:String,val socketPath:String,val herdrSession:String?=null)
-internal val lucidSocketName=Regex("pocket-[0-9a-f]{20}\\.sock")
-internal val lucidIndexedSocketName=Regex("p2-([0-9a-f]{20})[0-9a-f]{12}\\.sock")
+internal val lucidIndexedSocketName=Regex("p2-([0-9a-f]{20})\\.sock")
 internal fun lucidPaneIndex(session:String?,paneId:String):String? {
     if(!lucidPaneId.matches(paneId)) return null
     val scope=session ?: "default"
@@ -64,13 +63,17 @@ internal fun lucidIndexedSocketKey(path:String):String? =
 
 internal const val LUCID_DESCRIPTION_MAX_BYTES=1024
 
-internal fun isLucidRegistrySocketName(name:String):Boolean =
-    lucidSocketName.matches(name) || lucidIndexedSocketName.matches(name)
+internal fun isLucidRegistrySocketName(name:String):Boolean = lucidIndexedSocketName.matches(name)
+
+internal fun lucidRegistryDir(home:String):String? =
+    if(!home.startsWith("/") || home.any(Char::isISOControl) ||
+        home.trimEnd('/').split('/').any {it=="." || it==".."}) null
+    else "${home.trimEnd('/')}/.lucid-pocket"
 
 internal fun lucidSocketPath(home:String,name:String):String? {
-    if(!isLucidRegistrySocketName(name) || !home.startsWith("/") || home.any(Char::isISOControl) ||
-        home.trimEnd('/').split('/').any {it=="." || it==".."}) return null
-    return "${home.trimEnd('/')}/.lucid-pocket/$name".takeIf {it.toByteArray(Charsets.UTF_8).size<=103}
+    if(!isLucidRegistrySocketName(name)) return null
+    val dir=lucidRegistryDir(home) ?: return null
+    return "$dir/$name".takeIf {it.toByteArray(Charsets.UTF_8).size<=103}
 }
 
 internal fun parseLucidDescription(row:JSONObject,socketPath:String):LucidAdvertisement? {
@@ -82,12 +85,6 @@ internal fun parseLucidDescription(row:JSONObject,socketPath:String):LucidAdvert
         ?.takeIf {TuiAgents.parseSession(it)==it} ?: return null else null
     return LucidAdvertisement(id,lucidSafeDisplay(label,100).ifBlank {"Lucid ACP"},socketPath,session)
 }
-
-internal fun uniqueLucidAdvertisements(rows:List<LucidAdvertisement>):Map<String,LucidAdvertisement> =
-    rows.groupBy {it.paneId}.mapNotNull {(_,v)->v.singleOrNull()}.associateBy {it.paneId}
-
-internal fun lucidMatches(session:CoreSession,ads:Map<String,LucidAdvertisement>):Boolean =
-    session.state=="live" && session.tuiLocation?.paneId?.let(ads::containsKey)==true
 
 internal class LucidTunnel(val input:InputStream,val output:OutputStream,private val disconnect:()->Unit) : AutoCloseable {
     private val closed=java.util.concurrent.atomic.AtomicBoolean()
@@ -383,6 +380,11 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
         AlertDialog(onDismissRequest={ask=null},title={Text("Review tool approval")},
             text={Column(Modifier.heightIn(max=280.dp).fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                 Text(lucidSafeDisplay(permission.optString("title"),500))
+                val detail=lucidSafeDisplay(permission.optString("detail"),1000)
+                if(detail.isNotBlank()) {
+                    SelectionContainer {Text(detail,style=MaterialTheme.typography.bodySmall)}
+                    HorizontalDivider()
+                }
                 permission.events("options").take(8).forEach { option ->
                     val permit=option.optString("kind")=="allow_once"
                     TextButton(enabled=ready && id in permissions && pendingDecision==null,onClick={

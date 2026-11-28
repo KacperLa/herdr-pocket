@@ -6,13 +6,10 @@ import kotlinx.coroutines.CoroutineScope
 
 internal sealed interface LucidDiscovery {
     data class Complete(
-        val advertisements:Map<String,LucidAdvertisement>,
-        val ambiguous:Set<String> = emptySet(),
         val indexed:Map<String,List<String>> = emptyMap(),
     ):LucidDiscovery {
         fun advertises(paneId:String,session:String?):Boolean =
-            (session in listOf(null,"default") && paneId in advertisements) ||
-                (indexed[lucidPaneIndex(session,paneId)]?.size==1)
+            indexed[lucidPaneIndex(session,paneId)]?.size==1
     }
     data object Unavailable:LucidDiscovery
 }
@@ -31,9 +28,7 @@ internal fun LucidDiscovery.resolvePane(paneId:String,session:String?=null):Luci
         when {
             candidates.size>1 -> LucidPaneResolution.Retry
             candidates.size==1 -> LucidPaneResolution.Verify(candidates.single())
-            session!=null && session!="default" -> LucidPaneResolution.Terminal
-            paneId in ambiguous -> LucidPaneResolution.Retry
-            else -> advertisements[paneId]?.let(LucidPaneResolution::Chat) ?: LucidPaneResolution.Terminal
+            else -> LucidPaneResolution.Terminal
         }
     }
 }
