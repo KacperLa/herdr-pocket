@@ -54,8 +54,9 @@ class LucidDiscoveryTest {
         assertFalse(result.advertises("w1:p2","other"))
     }
 
-    @Test fun failureOrAmbiguityNeverOpensATerminal() {
+    @Test fun failureOrDuplicateCandidatesNeverOpenATerminal() {
         assertEquals(LucidPaneResolution.Retry,LucidDiscovery.Unavailable.resolvePane("w1:p2"))
+        // Duplicate candidates are unreachable with current deterministic names; the >1 branch is defensive.
         val duplicate=LucidDiscovery.Complete(indexed=mapOf(lucidPaneIndex(null,"w1:p2")!! to listOf("a","b")))
         assertEquals(LucidPaneResolution.Retry,duplicate.resolvePane("w1:p2"))
     }
