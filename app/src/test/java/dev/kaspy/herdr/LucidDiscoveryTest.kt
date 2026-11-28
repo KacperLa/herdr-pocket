@@ -42,8 +42,8 @@ class LucidDiscoveryTest {
         val workKey="6e15fbd65966ee9a68e5"
         assertEquals(defaultKey,lucidPaneIndex(null,"w1:p2"))
         assertEquals(workKey,lucidPaneIndex("work","w1:p2"))
-        val a="/home/user/.lucid-pocket/p2-${defaultKey}123456789abc.sock"
-        val b="/home/user/.lucid-pocket/p2-${workKey}123456789abc.sock"
+        val a="/home/user/.lucid-pocket/p2-${defaultKey}.sock"
+        val b="/home/user/.lucid-pocket/p2-${workKey}.sock"
         assertEquals(defaultKey,lucidIndexedSocketKey(a))
         assertEquals(a,lucidSocketPath("/home/user",a.substringAfterLast('/')))
         val result=LucidDiscovery.Complete(emptyMap(),indexed=mapOf(defaultKey to listOf(a),workKey to listOf(b)))

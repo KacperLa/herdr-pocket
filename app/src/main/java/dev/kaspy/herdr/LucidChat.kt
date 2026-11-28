@@ -50,7 +50,7 @@ import org.json.JSONObject
 internal val lucidPaneId=Regex("[A-Za-z0-9]{1,40}:p[A-Za-z0-9]{1,40}")
 internal data class LucidAdvertisement(val paneId:String,val label:String,val socketPath:String,val herdrSession:String?=null)
 internal val lucidSocketName=Regex("pocket-[0-9a-f]{20}\\.sock")
-internal val lucidIndexedSocketName=Regex("p2-([0-9a-f]{20})[0-9a-f]{12}\\.sock")
+internal val lucidIndexedSocketName=Regex("p2-([0-9a-f]{20})\\.sock")
 internal fun lucidPaneIndex(session:String?,paneId:String):String? {
     if(!lucidPaneId.matches(paneId)) return null
     val scope=session ?: "default"
