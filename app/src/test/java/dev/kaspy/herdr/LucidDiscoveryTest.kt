@@ -18,7 +18,7 @@ class LucidDiscoveryTest {
         yield()
         assertEquals(1,calls)
         assertFalse(tap.isCompleted)
-        val complete=LucidDiscovery.Complete(emptyMap())
+        val complete=LucidDiscovery.Complete()
         gate.complete(complete)
         assertEquals(LucidPaneResolution.Terminal,tap.await().resolvePane("w1:p2"))
         val retry=queue.request(transport)
@@ -28,7 +28,7 @@ class LucidDiscoveryTest {
 
     @Test fun hostSwitchDoesNotReuseThePreviousSocketList() = runBlocking {
         val old=Any()
-        val result=LucidDiscovery.Complete(emptyMap())
+        val result=LucidDiscovery.Complete()
         val pending=CompletableDeferred<LucidDiscovery>()
         val queue=LucidDiscoveryQueue(this) {if(it===old) pending.await() else result}
         val first=queue.request(old)
@@ -38,7 +38,7 @@ class LucidDiscoveryTest {
     }
 
     @Test fun onlyTheSelectedSessionAndPaneCanScheduleAnIndexedProbe() {
-        val defaultKey="0314dd5f3ea6f171e257" // Same fixture vector as the Node fork.
+        val defaultKey="0314dd5f3ea6f171e257" // Same fixture vector as lucid.
         val workKey="6e15fbd65966ee9a68e5"
         assertEquals(defaultKey,lucidPaneIndex(null,"w1:p2"))
         assertEquals(workKey,lucidPaneIndex("work","w1:p2"))
@@ -46,7 +46,7 @@ class LucidDiscoveryTest {
         val b="/home/user/.lucid-pocket/p2-${workKey}.sock"
         assertEquals(defaultKey,lucidIndexedSocketKey(a))
         assertEquals(a,lucidSocketPath("/home/user",a.substringAfterLast('/')))
-        val result=LucidDiscovery.Complete(emptyMap(),indexed=mapOf(defaultKey to listOf(a),workKey to listOf(b)))
+        val result=LucidDiscovery.Complete(indexed=mapOf(defaultKey to listOf(a),workKey to listOf(b)))
         assertEquals(LucidPaneResolution.Verify(a),result.resolvePane("w1:p2"))
         assertEquals(LucidPaneResolution.Verify(b),result.resolvePane("w1:p2","work"))
         assertEquals(LucidPaneResolution.Terminal,result.resolvePane("w1:p3"))
@@ -56,15 +56,14 @@ class LucidDiscoveryTest {
 
     @Test fun failureOrAmbiguityNeverOpensATerminal() {
         assertEquals(LucidPaneResolution.Retry,LucidDiscovery.Unavailable.resolvePane("w1:p2"))
-        assertEquals(LucidPaneResolution.Retry,LucidDiscovery.Complete(emptyMap(),setOf("w1:p2")).resolvePane("w1:p2"))
-        val duplicate=LucidDiscovery.Complete(emptyMap(),indexed=mapOf(lucidPaneIndex(null,"w1:p2")!! to listOf("a","b")))
+        val duplicate=LucidDiscovery.Complete(indexed=mapOf(lucidPaneIndex(null,"w1:p2")!! to listOf("a","b")))
         assertEquals(LucidPaneResolution.Retry,duplicate.resolvePane("w1:p2"))
     }
     @Test fun theSameLivePaneGetsLucidCardActionsInEitherRoster() {
         val pane=TuiLocation("term-a","w1:p2","w1:t1","w1")
         val terminal=CoreSession("term-a","Lucid","live","",null,tuiLocation=pane,isAgent=false)
         val key=checkNotNull(lucidPaneIndex("work",pane.paneId))
-        val discovery=LucidDiscovery.Complete(emptyMap(),indexed=mapOf(key to listOf("/indexed.sock")))
+        val discovery=LucidDiscovery.Complete(indexed=mapOf(key to listOf("/indexed.sock")))
         assertTrue(terminal.offersLucidCard(discovery,"work"))
         val card=terminal.withLucidCard(discovery,"work")
         assertTrue(card.isAgent)

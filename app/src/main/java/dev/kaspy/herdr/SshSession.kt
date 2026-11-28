@@ -11,9 +11,6 @@ import com.jcraft.jsch.SocketFactory
 import com.jcraft.jsch.UserInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -224,23 +221,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
             val paths=withContext(Dispatchers.IO) {lucidSocketCandidates(attempt)}
             val indexed=paths.mapNotNull {path -> lucidIndexedSocketKey(path)?.let {it to path}}
                 .groupBy({it.first},{it.second})
-            // An indexed host needs only the SFTP directory read. Verification
-            // is deferred to the exact selected pane, never an unrelated socket.
-            if(indexed.isNotEmpty()) return LucidDiscovery.Complete(emptyMap(),indexed=indexed)
-            val limit=System.nanoTime()+4_000_000_000L
-            // Bounded parallel probes keep one slow socket from delaying every other describe.
-            val matches=coroutineScope {
-                val lanes=minOf(paths.size,6)
-                List(lanes) {lane -> async(Dispatchers.IO) {
-                    (lane until paths.size step lanes).map {i ->
-                        check(liveLucidAttempt()===attempt && System.nanoTime()<limit)
-                        describeLucidSocket(attempt,paths[i])
-                    }
-                }}.awaitAll().flatten()
-            }
-            check(liveLucidAttempt()===attempt)
-            LucidDiscovery.Complete(uniqueLucidAdvertisements(matches),
-                matches.groupingBy {it.paneId}.eachCount().filterValues {it>1}.keys)
+            LucidDiscovery.Complete(indexed=indexed)
         } catch(error:CancellationException) {
             throw error
         } catch(_:Exception) {
@@ -279,8 +260,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
             val timeout=deadline.schedule({sftp.disconnect()},2000,TimeUnit.MILLISECONDS)
             try {
                 val home=sftp.home
-                val first=checkNotNull(lucidSocketPath(home,"pocket-00000000000000000000.sock"))
-                val dir=first.substringBeforeLast('/')
+                val dir=checkNotNull(lucidRegistryDir(home))
                 val info=try {sftp.lstat(dir)} catch(error:SftpException) {
                     if(error.id==ChannelSftp.SSH_FX_NO_SUCH_FILE) return emptyList()
                     throw error

@@ -217,7 +217,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         liveVoice.stop()
         sshNavigation=SshNavigation.Settings
     }
-    internal var lucidDirectory by mutableStateOf(LucidDiscovery.Complete(emptyMap()))
+    internal var lucidDirectory by mutableStateOf(LucidDiscovery.Complete())
         private set
     internal val rosterHerdrSession get()=if(showSessionPicker) listedTuiSession else resume?.tuiSession
     internal val lucidChatHerdrSession get()=lucidChatEndpointSession
@@ -236,7 +236,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             lucidAdvertisementOwner=transport
             lucidDirectory=result
         } else if(lucidAdvertisementOwner!==transport) {
-            lucidDirectory=LucidDiscovery.Complete(emptyMap())
+            lucidDirectory=LucidDiscovery.Complete()
         }
     }
     private fun prefetchLucid() {
@@ -247,7 +247,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
     internal suspend fun discoverLucid() {
         val transport=ssh.transportIdentity()
-        if(lucidAdvertisementOwner!==transport) lucidDirectory=LucidDiscovery.Complete(emptyMap())
+        if(lucidAdvertisementOwner!==transport) lucidDirectory=LucidDiscovery.Complete()
         if(transport==null || !switchingTuiAgents) return
         // Initial discovery is started along with the roster read. This loop only
         // handles subsequent discoveries while a user is browsing the roster.
