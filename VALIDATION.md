@@ -238,3 +238,13 @@ OpenCode pane with local history, start Live Voice, and ask a short question.
 The approval dialog should show only the new final reply. Repeat on a turn
 that needs manual input and verify that Pocket does not answer the prompt or
 read old output. The fixture does not start a real model or agent CLI.
+
+### Beta 25: Lucid-only Live Voice
+
+The terminal-call checks in the 0.93 and 0.94 sections above are historical:
+Terminal Quick Actions no longer offers a call. Terminal dictation remains.
+
+For a handset smoke test, open an ordinary terminal and verify dictation is
+still in the dock and the waveform call control is absent. Open a discovered
+Lucid chat and start a call from the composer. Confirm that its requested turn
+can be read back and that required tool approvals are still handled in chat.

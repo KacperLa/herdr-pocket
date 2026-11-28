@@ -1,7 +1,5 @@
 package dev.kaspy.herdr
 
-import kotlinx.coroutines.runBlocking
-import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -15,7 +13,6 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLServerSocket
@@ -23,11 +20,10 @@ import javax.net.ssl.TrustManagerFactory
 
 /** Uses freshly generated TLS material and synthetic responses; never contacts a real service. */
 class LiveVoiceWireTest {
-    @Test fun tlsVoiceAndExtractorRoundTrip() {
+    @Test fun tlsVoiceRoundTrip() {
         val dir=Files.createTempDirectory("pocket-live-fixture")
         val executor=Executors.newSingleThreadExecutor()
         val defaultContext=SSLContext.getDefault()
-        val defaultHttps=HttpsURLConnection.getDefaultSSLSocketFactory()
         try {
             val path=dir.resolve("fixture.p12")
             val keytool=Path.of(System.getProperty("java.home"),"bin","keytool")
@@ -46,7 +42,6 @@ class LiveVoiceWireTest {
             val server=SSLContext.getInstance("TLS").apply {init(kms.keyManagers,null,null)}
             val client=SSLContext.getInstance("TLS").apply {init(null,tms.trustManagers,null)}
             SSLContext.setDefault(client)
-            HttpsURLConnection.setDefaultSSLSocketFactory(client.socketFactory)
             val listener=server.serverSocketFactory.createServerSocket(0,5,InetAddress.getLoopbackAddress()) as SSLServerSocket
             listener.use { serverSocket ->
                 serverSocket.soTimeout=10_000
@@ -76,39 +71,6 @@ class LiveVoiceWireTest {
                         frame(output,"""{"type":"session.output_audio.delta","delta":"AAABAA==","epoch":1}""")
                         frame(output,"""{"type":"session.output_audio.cleared","epoch":2}""")
                     }
-                    for(content in listOf("""{"kind":"completion"}""",
-                        """{"speech":"Seven checks passed.","evidence":"All seven checks passed."}""",
-                        """{"kind":"none"}""")) {
-                        serverSocket.accept().use { peer ->
-                            peer.soTimeout=8000
-                            val input=peer.getInputStream()
-                            val headers=LiveVoiceSocket.readHandshake(input).lines()
-                            assertEquals("POST /v1/chat/completions HTTP/1.1",headers.first())
-                            assertTrue(headers.any {it.equals("Authorization: Bearer extraction-fixture",ignoreCase=true)})
-                            val length=headers.first {it.startsWith("Content-Length: ",true)}.substringAfter(": ").toInt()
-                            val message=JSONObject(input.readNBytes(length).decodeToString())
-                            assertEquals("fixture-model",message.getString("model"))
-                            assertEquals("none",message.getString("reasoning_effort"))
-                            assertFalse(message.getJSONObject("chat_template_kwargs").getBoolean("enable_thinking"))
-                            assertFalse(message.has("tools"))
-                            val terminal=JSONObject(message.getJSONArray("messages").getJSONObject(1).getString("content"))
-                            if(content=="""{"kind":"none"}""") {
-                                assertEquals("Codex · idle\n\n› Ask Codex to make a change",terminal.getString("screen"))
-                                assertFalse(terminal.getBoolean("completed_lifecycle"))
-                                assertFalse(terminal.has("before"))
-                                assertFalse(terminal.has("submitted"))
-                                assertEquals(LiveTurnExtraction.READINESS,
-                                    message.getJSONArray("messages").getJSONObject(0).getString("content"))
-                            } else assertEquals("All seven checks passed.",terminal.getString("screen"))
-                            val data=JSONObject().put("choices",JSONArray().put(JSONObject().put("finish_reason","stop").put(
-                                "message",JSONObject().put("content",content)))).toString().toByteArray()
-                            peer.getOutputStream().apply {
-                                write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"+
-                                    "Content-Length: ${data.size}\r\n\r\n").toByteArray())
-                                write(data);flush()
-                            }
-                        }
-                    }
                 }
                 val base="localhost:${serverSocket.localPort}"
                 LiveVoiceSocket().use { voice ->
@@ -123,28 +85,9 @@ class LiveVoiceWireTest {
                     assertTrue(LiveVoiceProtocol.parse(voice.read()!!) is LiveVoiceProtocol.Event.Audio)
                     assertEquals(LiveVoiceProtocol.Event.ClearAudio(2),LiveVoiceProtocol.parse(voice.read()!!))
                 }
-                val diagnostics=LiveDiagnostics()
-                val extraction=LiveExtractionClient.create("https://$base/v1/chat/completions","fixture-model","extraction-fixture",
-                    disableThinking=true,diagnostics=diagnostics)
-                val result=runBlocking {extraction.inspect("Previous reply","All seven checks passed.","Check unit tests",true)}
-                assertEquals("Seven checks passed.",result.draft)
-                assertNull(runBlocking {
-                    LiveExtractionClient.check("https://$base/v1/chat/completions","fixture-model","extraction-fixture",
-                        disableThinking=true,diagnostics=diagnostics)
-                })
                 serve.get(10,TimeUnit.SECONDS)
-                val report=diagnostics.text()
-                assertTrue(report.contains("origin=live_call stage=detect"))
-                assertTrue(report.contains("origin=live_call stage=completion"))
-                assertTrue(report.contains("origin=settings_test stage=readiness"))
-                assertTrue(report.contains("thinking_off_requested=true http=200"))
-                assertFalse(report.contains("extraction-fixture"))
-                assertFalse(report.contains("fixture-model"))
-                assertFalse(report.contains("localhost"))
-                assertFalse(report.contains("All seven checks passed."))
             }
         } finally {
-            HttpsURLConnection.setDefaultSSLSocketFactory(defaultHttps)
             SSLContext.setDefault(defaultContext)
             executor.shutdownNow()
             dir.toFile().deleteRecursively()

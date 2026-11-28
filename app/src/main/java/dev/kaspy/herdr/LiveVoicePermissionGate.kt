@@ -1,6 +1,13 @@
 package dev.kaspy.herdr
 
-/** A mic permission response cannot start audio for a replacement terminal. */
+internal enum class LiveVoiceStartAction { START_DIRECT, ENTER_TICKET }
+
+internal fun LiveVoiceProfile.startAction():LiveVoiceStartAction = when(this) {
+    LiveVoiceProfile.FOSS_LIVE,LiveVoiceProfile.GPT_LIVE -> LiveVoiceStartAction.START_DIRECT
+    LiveVoiceProfile.RELAY_TICKET -> LiveVoiceStartAction.ENTER_TICKET
+}
+
+/** A mic permission response cannot start audio for a replacement chat. */
 internal class LiveVoicePermissionGate {
     private var owner: Any?=null
     private var granted=false

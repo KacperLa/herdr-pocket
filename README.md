@@ -58,7 +58,7 @@ Pocket uses SSH public-key authentication and remembers the selected key file th
 
 ## Live Voice (beta)
 
-Talk to a running agent through a compatible voice endpoint you configure. Pocket reviews requests and replies by default and uses Herdr to verify the pane and session. [Live Voice setup](docs/live-voice.md) explains which agents can use saved history without a separate text model, how other agents use screen extraction, and what is sent to your provider.
+Start a call from Lucid chat using a compatible voice endpoint. Tool approvals stay in Lucid chat. [Live Voice setup](docs/live-voice.md) explains verified Lucid replies and what Pocket sends to your voice provider.
 
 ## Build from source
 

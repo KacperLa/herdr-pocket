@@ -368,3 +368,13 @@ internal object TuiAgents {
     }
     internal fun quote(value:String):String = "'" + value.replace("'", "'\\''") + "'"
 }
+
+// A null backend means there is no live, verified creation route for this roster.
+internal fun canCreateFromAgentRoster(backend:AgentBackend?,tuiSupportsCreation:Boolean):Boolean =
+    backend==AgentBackend.CORE || backend==AgentBackend.TUI && tuiSupportsCreation
+
+internal fun agentRosterCreationBackend(
+    rosterVisible:Boolean,transportConnected:Boolean,coldRoster:Boolean,
+    listedBackend:AgentBackend?,terminalBackend:AgentBackend?,
+):AgentBackend? = if(!rosterVisible || !transportConnected) null
+    else if(coldRoster) listedBackend else terminalBackend

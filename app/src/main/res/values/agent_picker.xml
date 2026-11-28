@@ -31,4 +31,7 @@
     <string name="agent_roster_no_workspace_destinations">No workspaces are available. Refresh the session list or check that Herdr is up to date.</string>
     <string name="terminal_header_hide">Hide terminal header</string>
     <string name="terminal_header_show">Show terminal header</string>
+    <string name="roster_open_terminal">Open terminal</string>
+    <string name="roster_open_named_terminal">Open terminal for %1$s</string>
+    <string name="roster_open_lucid_chat">Open Lucid chat</string>
 </resources>

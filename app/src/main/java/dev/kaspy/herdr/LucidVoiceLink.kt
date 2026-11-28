@@ -50,7 +50,7 @@ internal class LucidVoiceLink {
 
     suspend fun submit(prompt:String,onProgress:(String)->Unit):Completion? {
         val send=sender ?: return null
-        if(turn!=null || !LiveAgentHerdr.validPrompt(prompt)) return null
+        if(turn!=null || !LucidVoicePrompt.valid(prompt)) return null
         val active=Turn(UUID.randomUUID().toString(),prompt,++epoch,onProgress)
         turn=active
         try {

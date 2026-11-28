@@ -93,8 +93,7 @@ internal fun TerminalDock(
     var directionsExpanded by remember(terminalIdentity,active) { mutableStateOf(false) }
     fun canSend()=active && m.speechTerminalIdentity()===terminalIdentity
     BackHandler(enabled=directionsExpanded) { directionsExpanded=false }
-    val showSpeaker=m.liveVoice.phase.showsSpeakerSlot
-    TerminalDictationControls(enabled=inputEnabled && m.dictationEnabled && !showSpeaker,terminalIdentity=m::speechTerminalIdentity,send=m::sendDictation,pressEnter=m.dictationPressEnter,
+    TerminalDictationControls(enabled=inputEnabled && m.dictationEnabled,terminalIdentity=m::speechTerminalIdentity,send=m::sendDictation,pressEnter=m.dictationPressEnter,
         onExclusiveDock={directionsExpanded=false},buttonEnabled=!opening) { mic ->
         Surface(
             modifier=Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=5.dp),
@@ -134,8 +133,7 @@ internal fun TerminalDock(
                         }
                     }
                     Row(verticalAlignment=Alignment.CenterVertically) {
-                        if(m.liveVoice.routeIdentity()!=null || showSpeaker) LiveVoiceDockControl(m.liveVoice,inputEnabled)
-                        if(showSpeaker) LiveVoiceSpeakerButton(m.liveVoice,inputEnabled) else mic()
+                        mic()
                         DirectionKeys(
                             active=active,
                             expanded=directionsExpanded,

@@ -101,8 +101,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -219,20 +217,57 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         liveVoice.stop()
         sshNavigation=SshNavigation.Settings
     }
-    internal var lucidAdvertisements by mutableStateOf<Map<String,LucidAdvertisement>>(emptyMap())
+    internal var lucidDirectory by mutableStateOf(LucidDiscovery.Complete(emptyMap()))
         private set
+    internal val rosterHerdrSession get()=if(showSessionPicker) listedTuiSession else resume?.tuiSession
+    internal val lucidChatHerdrSession get()=lucidChatEndpointSession
+    private var lucidChatEndpointSession:String?=null
+    private val lucidDiscoveryQueue=LucidDiscoveryQueue(viewModelScope) {transport -> ssh.lucidList(transport)}
+    private var lucidAdvertisementOwner:Any?=null
+    private var lucidSelection:Any? by mutableStateOf(null)
+    private var lucidRetryTarget:CoreSession? by mutableStateOf(null)
+    val checkingLucid get()=lucidSelection!=null
+    val connectingRoster get()=startupInFlight && showSessionPicker && busy
+    val canRetryLucid get()=lucidRetryTarget!=null
+    private fun lucidDiscoveryRequest(transport:Any)=lucidDiscoveryQueue.request(transport)
+    private fun applyLucidDiscovery(transport:Any,result:LucidDiscovery) {
+        if(ssh.transportIdentity()!==transport) return
+        if(result is LucidDiscovery.Complete) {
+            lucidAdvertisementOwner=transport
+            lucidDirectory=result
+        } else if(lucidAdvertisementOwner!==transport) {
+            lucidDirectory=LucidDiscovery.Complete(emptyMap())
+        }
+    }
+    private fun prefetchLucid() {
+        if(sshNavigation!=SshNavigation.Session || !showAgentSwitcher || !switchingTuiAgents) return
+        val transport=ssh.transportIdentity() ?: return
+        val task=lucidDiscoveryRequest(transport)
+        viewModelScope.launch {applyLucidDiscovery(transport,task.await())}
+    }
     internal suspend fun discoverLucid() {
-        lucidAdvertisements=emptyMap()
-        if(!connectionIsOpen) return
-        val id=selectedHostId
-        while(id==selectedHostId && connectionIsOpen) {
-            val transport=ssh.transportIdentity() ?: return
-            val result=withContext(Dispatchers.IO) {ssh.lucidList()}
-            if(id!=selectedHostId || !connectionIsOpen || ssh.transportIdentity()!==transport) return
-            lucidAdvertisements=result
-            if(!showAgentSwitcher || sshNavigation!=SshNavigation.Session) return
+        val transport=ssh.transportIdentity()
+        if(lucidAdvertisementOwner!==transport) lucidDirectory=LucidDiscovery.Complete(emptyMap())
+        if(transport==null || !switchingTuiAgents) return
+        // Initial discovery is started along with the roster read. This loop only
+        // handles subsequent discoveries while a user is browsing the roster.
+        while(showAgentSwitcher && sshNavigation==SshNavigation.Session && ssh.transportIdentity()===transport) {
+            applyLucidDiscovery(transport,lucidDiscoveryRequest(transport).await())
             delay(5000)
         }
+    }
+    private fun clearLucidSelection() {
+        lucidSelection=null
+        lucidRetryTarget=null
+    }
+    internal fun retryLucidSelection() {lucidRetryTarget?.let(::chooseLucidOrTerminal)}
+    internal fun openLucidRetryTerminal() {lucidRetryTarget?.let(::openRosterTerminal)}
+    internal fun openRosterTerminal(session:CoreSession) {
+        if(switchBusy || checkingLucid || sshNavigation!=SshNavigation.Session) return
+        val exact=switchSessions.singleOrNull {it.address==session.address && it.tuiLocation==session.tuiLocation}
+            ?: return
+        if(lucidRetryTarget!=null) {lucidRetryTarget=null;switchMessage=""}
+        chooseAgent(exact)
     }
     private class LucidRoute(val host:String?,val transport:Any,val location:TuiLocation,val session:String?)
     private var lucidRoute:LucidRoute?=null
@@ -256,6 +291,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         dismissAgentMenu()
         lucidVoiceLink.unbind()
         lucidTunnelFactory=null
+        lucidChatEndpointSession=null
         lucidAgentRow=null
         lucidRoute=null
         sshNavigation=SshNavigation.Session
@@ -278,29 +314,60 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
 
     internal fun chooseLucidOrTerminal(session:CoreSession) {
-        if(!lucidMatches(session,lucidAdvertisements)) {chooseAgent(session);return}
-        if(switchBusy || !showAgentSwitcher) return
+        if(switchBusy || checkingLucid || !showAgentSwitcher || sshNavigation!=SshNavigation.Session) return
+        val requested=session.tuiLocation
+        if(requested==null || !switchingTuiAgents) {chooseAgent(session);return}
         val host=selectedHostId
+        val herdrSession=rosterHerdrSession
+        val generationAtTap=generation
         val transport=ssh.transportIdentity() ?: return
-        val requested=session.tuiLocation ?: return
+        val request=Any()
+        lucidSelection=request
+        lucidRetryTarget=null
+        switchMessage=""
+        val lookup=lucidDiscoveryRequest(transport)
         viewModelScope.launch {
-            val found=withContext(Dispatchers.IO) {ssh.lucidList()}
-            if(ssh.transportIdentity()!==transport || host!=selectedHostId || !showAgentSwitcher || sshNavigation!=SshNavigation.Session) return@launch
-            val current=switchSessions.singleOrNull {it.address==session.address} ?: return@launch
-            lucidAdvertisements=found
-            if(current.tuiLocation!=requested) return@launch
-            if(lucidMatches(current,found)) {
-                val route=LucidRoute(host,transport,requested,if(showSessionPicker) listedTuiSession else resume?.tuiSession)
-                lucidTunnelFactory=ssh.lucidTunnel(paneId=requested.paneId)
-                if(lucidTunnelFactory!=null) {
-                    lucidRosterRecovery=null
-                    lucidRoute=route
-                    lucidAgentRow=current
-                    sshNavigation=SshNavigation.LucidChat
+            try {
+                val result=lookup.await()
+                fun currentRequest()=lucidSelection===request && generation==generationAtTap &&
+                    ssh.transportIdentity()===transport && host==selectedHostId && showAgentSwitcher &&
+                    sshNavigation==SshNavigation.Session && rosterHerdrSession==herdrSession
+                if(!currentRequest()) return@launch
+                val candidate=result.resolvePane(requested.paneId,herdrSession)
+                val routeResult=if(candidate is LucidPaneResolution.Verify)
+                    ssh.verifyLucidSocket(transport,candidate.socketPath,herdrSession,requested.paneId) else candidate
+                if(!currentRequest()) return@launch
+                val current=switchSessions.singleOrNull {it.address==session.address}
+                    ?.takeIf {it.tuiLocation==requested && it.state=="live"} ?: run {
+                    switchMessage="That session moved. Refresh the list and try again."
                     return@launch
                 }
-            }
-            chooseAgent(current)
+                applyLucidDiscovery(transport,result)
+                when(routeResult) {
+                    is LucidPaneResolution.Chat -> {
+                        lucidTunnelFactory=ssh.lucidTunnel(routeResult.endpoint)
+                        if(lucidTunnelFactory==null) {
+                            lucidRetryTarget=current
+                            switchMessage="The Lucid connection is not ready."
+                        } else {
+                            val route=LucidRoute(host,transport,requested,if(showSessionPicker) listedTuiSession else resume?.tuiSession)
+                            lucidRosterRecovery=null
+                            lucidRoute=route
+                            lucidChatEndpointSession=routeResult.endpoint.herdrSession
+                            lucidAgentRow=current
+                            sshNavigation=SshNavigation.LucidChat
+                        }
+                    }
+                    LucidPaneResolution.Terminal -> {
+                        switchMessage=""
+                        chooseAgent(current)
+                    }
+                    LucidPaneResolution.Retry,is LucidPaneResolution.Verify -> {
+                        lucidRetryTarget=current
+                        switchMessage="Could not verify Lucid chat."
+                    }
+                }
+            } finally {if(lucidSelection===request) lucidSelection=null}
         }
     }
     internal fun openAppSettings() {
@@ -308,6 +375,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
     internal fun backToSshConnections() {
         lucidRosterRecovery=null
+        clearLucidSelection()
         clearHostManageNotice()
         editorKey=null
         lucidTunnelFactory=null
@@ -612,7 +680,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     var sessions by mutableStateOf<List<CoreSession>>(emptyList())
     var showSessionPicker by mutableStateOf(false)
         private set
-    private var startupInFlight=false
+    private var startupInFlight by mutableStateOf(false)
     private var startupWatchdog:Job?=null
     private var reconnectTarget:ReconnectTarget?=null
     private var reconnectOffered by mutableStateOf(false)
@@ -689,8 +757,20 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         return wasStarting
     }
 
-    fun tryStartupReconnect() {
-        if(selectedHostId==null || hostPrefs.getBoolean("startup_manually_disconnected",false)) return
+    internal fun appForegrounded() {
+        if(sshNavigation!=SshNavigation.Session || demo || offeredTrust!=null ||
+            hostKeyMismatch || keyPickerOwner!=null) return
+        when(sshForegroundAction(ssh.transportIdentity()!=null,showAgentSwitcher,switchBusy || checkingLucid,
+            busy,hostPrefs.getBoolean("startup_manually_disconnected",false))) {
+            SshForegroundAction.REFRESH -> refreshAgents()
+            SshForegroundAction.RECONNECT -> tryStartupReconnect(foreground=true)
+            SshForegroundAction.REUSE -> Unit
+        }
+    }
+
+    fun tryStartupReconnect(foreground:Boolean=false) {
+        if(selectedHostId==null || busy || ssh.transportIdentity()!=null ||
+            hostPrefs.getBoolean("startup_manually_disconnected",false)) return
         val profile=StartupReconnectProfile(
             hostPrefs.getString("startup_host",null) ?: host,
             hostPrefs.getInt("startup_port",port.trim().toIntOrNull() ?: 0),
@@ -700,8 +780,8 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         val pin=endpoint?.let(hostTrust::pin)
         val unverifiedReplacement=hostPrefs.getBoolean("startup_key_needs_auth",false)
         val granted=keyRemembered && keyUri?.let {runCatching {hasReadGrant(it)}.getOrDefault(false)}==true
-        val allowed=startupGate.claim(profile,granted && !unverifiedReplacement,pin)
-        if(busy || terminalVisible) return
+        val allowed=if(foreground) trustedReconnectProfile(profile,granted && !unverifiedReplacement,pin)
+            else startupGate.claim(profile,granted && !unverifiedReplacement,pin)
         if(allowed==null) {
             if(status=="Disconnected" && endpoint!=null && profile.user.isNotBlank()) {
                 if(!granted) status="Select your SSH key to reconnect."
@@ -787,7 +867,9 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
 
     private fun publishSessionList() {
         val backend=listedBackend
-        sessions=backend.parse(listBytes.toString("UTF-8"))
+        val snapshot=listBytes.toString("UTF-8")
+        sessions=backend.parse(snapshot)
+        updateRosterCreation(backend,snapshot)
         listedConfig?.let {saveStartupProfile(it,backend,listedTuiSession)}
         val automatic=startupInFlight
         val preferred=requestedAgent
@@ -898,18 +980,9 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         displayedPty?.takeIf {sshNavigation==SshNavigation.Session && !retainedTerminal && !demo && busy && terminalVisible && !showAgentSwitcher &&
             status=="Connected · SSH PTY" && ssh.terminalIdentity()===it}
     internal val liveVoice by lazy {
-        PocketLiveVoice(getApplication<Application>(),prefs,viewModelScope,ssh) anchor@{
-            val lucid=lucidRoute?.takeIf(::currentLucid)
-            if(lucid!=null && !agentMenuOpen && filesUi==null && lucidVoiceLink.available)
-                return@anchor TuiLiveAnchor(lucid,lucid.location.terminalId,lucid.session,"",lucidVoiceLink)
-            val target=resume?.takeIf {it.backend==AgentBackend.TUI}
-            val address=activeCoreAddress
-            val pty=speechTerminalIdentity()
-            val hostScope=target?.let {AgentPinScope.from(it.config,it.backend,it.tuiSession)}
-            if(target!=null && address!=null && target.address==address && pty!=null && hostScope!=null &&
-                !agentMenuOpen && filesUi==null)
-                TuiLiveAnchor(pty,address,target.tuiSession,LiveExtractionWindow.preferenceKey(hostScope,address))
-            else null
+        PocketLiveVoice(getApplication<Application>(),prefs,viewModelScope) {
+            lucidRoute?.takeIf {currentLucid(it) && !agentMenuOpen && filesUi==null && lucidVoiceLink.available}
+                ?.let {LucidLiveAnchor(it,lucidVoiceLink)}
         }
     }
 
@@ -1147,7 +1220,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     private var switchingNewTerminal=false
     internal var renamingAgent by mutableStateOf<CoreSession?>(null)
         private set
-    private var tuiCanCreate=false
+    private var tuiCanCreate by mutableStateOf(false)
     private var tuiRosterFresh=false
     internal var createWorkspaceChoices by mutableStateOf<List<TuiWorkspaceChoice>>(emptyList())
         private set
@@ -1186,8 +1259,28 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
     val canSwitchAgents get() = activeCoreAddress!=null && busy && status=="Connected · SSH PTY"
 
-    val canCreateAgent get() = resume!=null
+    private data class RosterCreationRoute(val backend:AgentBackend,val session:String?)
+    private fun rosterCreationRoute():RosterCreationRoute? {
+        val useColdRoster=showSessionPicker
+        val backend=agentRosterCreationBackend(
+            rosterVisible=showAgentSwitcher && sshNavigation==SshNavigation.Session,
+            transportConnected=ssh.transportIdentity()!=null,
+            coldRoster=useColdRoster,
+            listedBackend=listedBackend.takeIf {
+                useColdRoster && hasRosterConnection && ssh.hasIdleTransport() && coldRosterLease()!=null
+            },
+            terminalBackend=resume?.backend.takeIf { !useColdRoster && canSwitchAgents },
+        ) ?: return null
+        return RosterCreationRoute(backend,if(useColdRoster) listedTuiSession else resume?.tuiSession)
+    }
+    val canCreateAgent get() = canCreateFromAgentRoster(rosterCreationRoute()?.backend,tuiCanCreate)
     val switchingTuiAgents get() = (resume?.backend ?: listedBackend.takeIf {showSessionPicker})==AgentBackend.TUI
+
+    private fun updateRosterCreation(backend:AgentBackend,snapshot:String) {
+        tuiRosterFresh=backend==AgentBackend.TUI
+        tuiCanCreate=tuiRosterFresh && TuiMutations.canCreateFromRoster(snapshot)
+        createWorkspaceChoices=if(tuiCanCreate) TuiMutations.workspaceChoices(snapshot) else emptyList()
+    }
 
     internal var agentMenuOpen by mutableStateOf(false)
         private set
@@ -1217,52 +1310,6 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             (route.lucid?.let(::currentLucid) ?:
                 (displayedPty===route.pty && speechTerminalIdentity()===route.pty &&
                     activeCoreAddress==route.address && resume===route.terminal && route.terminal?.address==route.address))
-
-    private var codexProgressOperation:Pair<Long,CompletableDeferred<SshSession.Event.OperationList>>?=null
-    internal val codexProgressAnchor:Any? get() {
-        val route=agentSettingsRoute ?: return null
-        val agent=activeAgentDetails ?: return null
-        return route.takeIf {currentAgentSettings(it) && it.backend==AgentBackend.TUI &&
-            agent.address==it.address && agent.agent.equals("codex",true) &&
-            agent.tuiLocation?.terminalId==it.address}
-    }
-
-    internal suspend fun readCodexProgress(anchor:Any):CodexProgress.Snapshot {
-        val unavailable=CodexProgress.Snapshot(CodexProgress.Availability.UNAVAILABLE)
-        val route=anchor as? AgentSettingsRoute ?: return unavailable
-        if(codexProgressAnchor!==route) return unavailable
-        val location=activeAgentDetails?.tuiLocation ?: return unavailable
-        suspend fun query(command:String,input:SshSession.StdioExchange?=null):LiveAgentHerdr.Reply? {
-            if(codexProgressAnchor!==route || codexProgressOperation!=null) return null
-            val id=(if(input==null) ssh.listOnTransport(command) else ssh.exchangeOnTransport(command,input)) ?: return null
-            val result=CompletableDeferred<SshSession.Event.OperationList>()
-            codexProgressOperation=id to result
-            try {
-                val event=withTimeoutOrNull(8_000) {result.await()} ?: return null
-                if(codexProgressAnchor!==route || activeAgentDetails?.tuiLocation!=location) return null
-                return LiveAgentHerdr.Reply(event.stdout.toString(Charsets.UTF_8),event.exitStatus==0)
-            } finally {
-                if(codexProgressOperation?.first==id) codexProgressOperation=null
-                ssh.cancelOperation(id)
-            }
-        }
-        val verify=LiveAgentHerdr.get(location,route.session)
-        fun instance(reply:LiveAgentHerdr.Reply?)=reply?.let {LiveAgentHerdr.status(it,location)}?.instance
-        val before=instance(query(verify)) ?: return unavailable
-        val thread=LiveCodexHistory.threadId(before)
-            ?: return CodexProgress.Snapshot(CodexProgress.Availability.NO_SESSION)
-        val exchange=SshSession.StdioExchange(LiveCodexHistory.request(thread),LiveCodexHistory::responseSeen)
-        val response=query(LiveCodexHistory.command,exchange)?.takeIf {it.ok} ?: return unavailable
-        if(instance(query(verify))!=before) return unavailable
-        return LiveCodexHistory.parse(response.stdout)?.let(CodexProgress::from) ?: unavailable
-    }
-
-    private fun acceptCodexProgress(event:SshSession.Event.OperationList):Boolean {
-        val (id,result)=codexProgressOperation ?: return false
-        if(event.id!=id) return false
-        result.complete(event)
-        return true
-    }
 
     internal val canRenameActiveAgent:Boolean get() {
         val route=agentSettingsRoute ?: return false
@@ -1973,7 +2020,9 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshAgents():Boolean {
-        if(!canRefreshAgents) return false
+        if(!canRefreshAgents || checkingLucid) return false
+        lucidRetryTarget=null
+        prefetchLucid()
         if(showSessionPicker) {
             val previous=listedConfig ?: return false
             val endpoint=selectedEndpoint ?: return false
@@ -2072,20 +2121,26 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun attachFromColdRoster(session:CoreSession) {
-        val lease=rosterWatchLease?.takeIf {it.config==listedConfig && it.session==listedTuiSession} ?: return
-        val endpoint=selectedEndpoint ?: return
-        if(lease.config!=SshConfig(endpoint.host,endpoint.port,user.trim(),storedPin)) return
+    private fun coldRosterLease():RosterWatchLease? {
+        val lease=rosterWatchLease?.takeIf {it.config==listedConfig && it.session==listedTuiSession} ?: return null
+        val endpoint=selectedEndpoint ?: return null
+        return lease.takeIf {it.config==SshConfig(endpoint.host,endpoint.port,user.trim(),storedPin)}
+    }
+
+    private fun attachFromColdRoster(session:CoreSession,newlyCreated:Boolean=false) {
+        val lease=coldRosterLease() ?: return
         val command=listedBackend.attachCommand(session.address,listedTuiSession)
         val operation=ssh.switchPty(listedBackend.switchCommand(session.address,listedTuiSession),
             cols,rows,tui=listedBackend==AgentBackend.TUI)
         if(operation==null) {
-            switchMessage="The SSH connection is not ready. Refresh and try again."
+            switchMessage=if(newlyCreated) "The shell was created but did not open. Refresh to find it."
+                else "The SSH connection is not ready. Refresh and try again."
             return
         }
         resume=ResumeTarget(lease.config,lease.key.copyOf(),lease.passphrase?.copyOf(),command,session.address,
             listedBackend,listedTuiSession)
         coldAttach=true
+        switchingNewTerminal=newlyCreated
         switchCandidate=session
         switchOperation=operation
         switchMessage="Opening ${session.name}…"
@@ -2101,6 +2156,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun startTerminalSwitch(session:CoreSession,newlyCreated:Boolean=false) {
+        if(showSessionPicker) {attachFromColdRoster(session,newlyCreated);return}
         val target=resume ?: return
         switchCandidate=session
         switchingNewTerminal=newlyCreated
@@ -2116,8 +2172,8 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
 
     internal fun createPlainTerminal(workspace:TuiWorkspaceChoice?=null) {
-        if(!showAgentSwitcher || !canSwitchAgents || switchBusy || renamingAgent!=null) return
-        val target=resume ?: return
+        if(switchBusy || checkingLucid || renamingAgent!=null) return
+        val target=rosterCreationRoute() ?: return
         if(target.backend==AgentBackend.TUI) {
             if(!tuiCanCreate || !tuiRosterFresh) {
                 switchMessage="Creating a shell from Pocket needs Herdr 0.7.5–0.9.x and a refreshed session list."
@@ -2127,8 +2183,8 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                 switchMessage="That workspace is no longer available. Refresh the list and choose again."
                 return
             }
-            val command=if(workspace==null) TuiMutations.createShellWorkspace(target.tuiSession)
-                else TuiMutations.createShellTab(workspace.id,target.tuiSession)
+            val command=if(workspace==null) TuiMutations.createShellWorkspace(target.session)
+                else TuiMutations.createShellTab(workspace.id,target.session)
             beginTuiWork(TuiRosterWork.CreateShell(workspace),command,
                 if(workspace==null) "Creating a new workspace…" else "Creating a shell in ${workspace.label}…",
                 "Could not send the request. Nothing was created.")
@@ -2146,7 +2202,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
 
     private fun didCoreShellWork(event:SshSession.Event.OperationList,work:CoreShellCreate) {
         coreShellCreate=null
-        if(resume?.backend!=AgentBackend.CORE) return
+        if(rosterCreationRoute()?.backend!=AgentBackend.CORE) return
         if(!work.readingRoster && event.exitStatus==0) {
             coreShellCreate=work.copy(readingRoster=true)
             switchOperation=ssh.listOnTransport(CoreSessions.listCommand())
@@ -2207,13 +2263,17 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
 
     private fun didTuiWork(event:SshSession.Event.OperationList,work:TuiRosterWork) {
         tuiWork=null
-        val target=resume?.takeIf {it.backend==AgentBackend.TUI} ?: return
+        val session=when(work) {
+            is TuiRosterWork.CreateShell,is TuiRosterWork.VerifyNewPane ->
+                (rosterCreationRoute()?.takeIf {it.backend==AgentBackend.TUI} ?: return).session
+            else -> (resume?.takeIf {it.backend==AgentBackend.TUI} ?: return).tuiSession
+        }
         val text=event.stdout.toString(Charsets.UTF_8)
         val ok=event.exitStatus==0
         when(work) {
             is TuiRosterWork.VerifyRename -> if(ok && TuiMutations.confirmsTarget(text,work.location,work.kind)) {
                 beginTuiWork(TuiRosterWork.Rename(work.location,work.label,work.kind),
-                    TuiMutations.renameTarget(work.location,work.kind,work.label,target.tuiSession),
+                    TuiMutations.renameTarget(work.location,work.kind,work.label,session),
                     "Renaming the ${work.kind.displayName.lowercase()} in Herdr…",
                     "Could not send the rename. Nothing was changed.")
             } else switchMessage=TuiMutations.renameRejection(text,event.stderr.toString(Charsets.UTF_8))
@@ -2232,7 +2292,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                         it.tuiLocation?.tabId==fresh.tabId
                 }) {
                     beginTuiWork(TuiRosterWork.VerifyNewPane(fresh),
-                        TuiMutations.inspectPane(fresh,target.tuiSession),"Checking the new shell…",
+                        TuiMutations.inspectPane(fresh,session),"Checking the new shell…",
                         "The shell was created but did not open. Refresh to find it.")
                 } else switchMessage=if(event.exitStatus==78) "This Herdr CLI does not support creating a shell from Pocket."
                     else "Could not confirm the new shell. Check Herdr before trying again."
@@ -2246,6 +2306,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun dismissAgentSwitcher() {
+        if(coreShellCreate!=null || tuiWork!=null) return // A sent mutation cannot reliably be undone.
         if(showSessionPicker) {
             if(coldAttach) {
                 val operation=switchOperation ?: return
@@ -2270,7 +2331,6 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             cancelPicker()
             return
         }
-        if(coreShellCreate!=null || tuiWork!=null) return // A sent mutation cannot reliably be undone.
         val operation=switchOperation
         if(operation!=null && !ssh.cancelOperation(operation)) return // a result is already being delivered
         clearAgentSwitcher()
@@ -2292,6 +2352,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                 "The shell request was interrupted. Refresh to check for it before trying again."
             else interruptedRosterNotice
         }
+        clearLucidSelection()
         showAgentSwitcher=false
         pendingWatchTerminal=null
         switchOperation=null
@@ -2425,6 +2486,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             when(event) {
                 is SshSession.Event.TransportReady -> {
                     onAuthenticated()
+                    prefetchLucid()
                     if(!listing || !listColdRoster()) failColdRoster("Could not read sessions on the SSH connection.")
                 }
                 is SshSession.Event.Connected -> {
@@ -2465,7 +2527,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                         listErrors.write(event.bytes,0,minOf(event.bytes.size,8192-listErrors.size()))
                     if(!listing) renderConnectionOutput(event.bytes)
                 }
-                is SshSession.Event.OperationList -> if(liveVoice.accept(event) || acceptCodexProgress(event)) Unit else if(coldRosterOperation==event.id) {
+                is SshSession.Event.OperationList -> if(coldRosterOperation==event.id) {
                     finishColdRoster(event)
                 } else if(agentSettingsRequest==event.id) {
                     acceptAgentSettings(event)
@@ -2484,12 +2546,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                         val backend=resume?.backend ?: AgentBackend.CORE
                         switchSessions=backend.parse(event.stdout.toString(Charsets.UTF_8))
                             .filter { it.state=="live" }.distinctBy { it.address }
-                        if(backend==AgentBackend.TUI) {
-                            val snapshot=event.stdout.toString(Charsets.UTF_8)
-                            tuiRosterFresh=true
-                            tuiCanCreate=TuiMutations.canCreateFromRoster(snapshot)
-                            createWorkspaceChoices=if(tuiCanCreate) TuiMutations.workspaceChoices(snapshot) else emptyList()
-                        }
+                        updateRosterCreation(backend,event.stdout.toString(Charsets.UTF_8))
                         // Reclassifying a pane after it starts an agent does not change its PTY.
                         TuiAgents.nameForTerminal(switchSessions,activeCoreAddress)?.let {agentName=it}
                         switchMessage=agentRosterNotice(switchSessions.size,backend.label,nextRosterNotice,interruptedRosterNotice)
@@ -2506,7 +2563,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 is SshSession.Event.OperationSwitched -> acceptSwitch(event.id)
-                is SshSession.Event.OperationFailed -> if(liveVoice.accept(event)) Unit else if(coldRosterOperation==event.id) {
+                is SshSession.Event.OperationFailed -> if(coldRosterOperation==event.id) {
                     failColdRoster(event.message)
                 } else if(agentSettingsRequest==event.id) {
                     failedAgentSettings()
@@ -2870,6 +2927,7 @@ class MainActivity : ComponentActivity() {
     private var watchUiVisible by mutableStateOf(false)
     private var watchOsAllowed by mutableStateOf(false)
     private var previousWatchPermission:Boolean?=null
+    private var previouslyResumed=false
     private val alertPermission=registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         refreshWatchPermission()
     }
@@ -2898,6 +2956,8 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         refreshWatchPermission()
         watchUiVisible=true
+        if(previouslyResumed) model.appForegrounded()
+        previouslyResumed=true
     }
 
     override fun onPause() {
@@ -2939,6 +2999,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme=PocketColorScheme) {
                 Surface(Modifier.fillMaxSize()) {
                     PocketScreen(model,
+                        appForeground=watchUiVisible,
                         notificationsAllowed=watchOsAllowed,
                         setAgentNotifications=::setAgentNotifications,
                         openAndroidNotificationSettings=::openAndroidNotificationSettings,
@@ -2957,13 +3018,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
-@Composable private fun PocketScreen(m:PocketModel,notificationsAllowed:Boolean,
+@Composable private fun PocketScreen(m:PocketModel,appForeground:Boolean,notificationsAllowed:Boolean,
     setAgentNotifications:(Boolean)->Unit,openAndroidNotificationSettings:()->Unit,chooseKey:()->Unit,saveFile:()->Unit,uploadFile:()->Unit) {
  var rosterView by rememberSaveable { mutableStateOf(AgentRosterView.AGENTS) }
  val agentsScroll=rememberLazyListState()
  val spacesScroll=rememberLazyListState()
- LaunchedEffect(m.selectedHostId,m.connectionIsOpen,m.showAgentSwitcher,m.sshNavigation) {
-    m.discoverLucid()
+ LaunchedEffect(m.selectedHostId,m.connectionIsOpen,m.showAgentSwitcher,m.sshNavigation,appForeground) {
+    if(appForeground && m.showAgentSwitcher && m.sshNavigation==SshNavigation.Session) m.discoverLucid()
  }
 
  LiveVoiceDialogs(m.liveVoice)
@@ -3014,9 +3075,10 @@ class MainActivity : ComponentActivity() {
     SshNavigation.LucidChat -> {
         val overlay=m.agentMenuOpen || m.filesUi!=null
         Box(Modifier.fillMaxSize()) {
-            m.lucidTunnelFactory?.let {open ->
-                LucidChatScreen(open,m.lucidAgentRow?.name ?: "Lucid",overlay,m.liveVoice,m.lucidVoiceLink,
-                    m.dictationPressEnter,onBack={rosterView=AgentRosterView.AGENTS;m.closeLucidChat()},onDetails=m::openAgentMenu)
+            val pane=m.lucidAgentRow?.tuiLocation?.paneId
+            m.lucidTunnelFactory?.takeIf {pane!=null}?.let {open ->
+                LucidChatScreen(open,checkNotNull(pane),m.lucidChatHerdrSession,m.lucidAgentRow?.name ?: "Lucid",overlay,m.liveVoice,m.lucidVoiceLink,
+                    m.dictationPressEnter,onBack=m::closeLucidChat,onDetails=m::openAgentMenu)
             }
             AgentSessionDetails(m,saveFile,uploadFile,lucid=true)
         }
@@ -3729,34 +3791,11 @@ private data class PendingTerminalLink(val target:TerminalWebLink,val route:Remo
                 AgentSessionHeader(opening?.title ?: m.agentName,
                     if(opening!=null) stringResource(android.R.string.cancel) else "Back to agents",
                     back,m::openAgentMenu,enabled=opening==null,
-                    modifier=Modifier.align(Alignment.TopStart).then(swipeToHide).padding(horizontal=12.dp,vertical=6.dp),
-                    titleModifier=hideAction,titleAlignment=Alignment.Center)
+                    modifier=Modifier.align(Alignment.TopStart),controlsModifier=swipeToHide,
+                    titleModifier=hideAction)
             }
         }
         AgentSessionDetails(m,saveFile,uploadFile)
-    }
-}
-
-@Composable internal fun agentSessionControlSize():Dp =
-    maxOf(48.dp,with(LocalDensity.current) {24.sp.toDp()}+16.dp)
-
-@Composable internal fun AgentSessionHeader(
-    title:String,backLabel:String,onBack:()->Unit,onDetails:()->Unit,enabled:Boolean=true,
-    modifier:Modifier=Modifier,titleModifier:Modifier=Modifier,titleAlignment:Alignment=Alignment.CenterStart,
-) {
-    val size=agentSessionControlSize()
-    Row(modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
-        horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-        RoundBackArrow(backLabel,onBack,size)
-        Box(Modifier.weight(1f),contentAlignment=titleAlignment) {
-            Surface(shape=CircleShape,color=PocketBlack,contentColor=PocketInk,border=BorderStroke(1.dp,PocketOutline)) {
-                Box(Modifier.height(size),contentAlignment=Alignment.Center) {
-                    Text(title.ifBlank {"Agent"},fontSize=20.sp,lineHeight=24.sp,
-                        modifier=Modifier.padding(horizontal=15.dp).then(titleModifier),maxLines=1,overflow=TextOverflow.Ellipsis)
-                }
-            }
-        }
-        AgentActionsMenu(size,onDetails,enabled)
     }
 }
 
@@ -3773,7 +3812,6 @@ private data class PendingTerminalLink(val target:TerminalWebLink,val route:Remo
             AgentMenuScreen(details?.name ?: if(lucid) m.lucidAgentRow?.name ?: "Lucid" else m.agentName,
                 details,m.rosterAvatarScope,m.canRenameActiveAgent,m.agentSettingsLoading,m.agentSettingsNotice,
                 m::askToRenameActiveAgent,m::refreshAgentSettings,m::openAgentFiles,m::dismissAgentSettings,
-                progressAnchor=m.codexProgressAnchor,readProgress=m::readCodexProgress,
                 typeOverride=lucidType,backLabel=if(lucid) "Back to chat" else null)
             m.renamingAgent?.let {RenameAgentDialog(m,it,agentSettings=true)}
         }
@@ -3831,16 +3869,16 @@ internal val pinnedStripArrangement = Arrangement.spacedBy(8.dp, Alignment.Cente
     var statusFilter by rememberSaveable {mutableStateOf(SpaceStatusFilter.ALL)}
     val isFiltered=search.isNotBlank() || statusFilter!=SpaceStatusFilter.ALL
     val pins=m.rosterPins
-    val lucid=m.lucidAdvertisements
-    val agentRows=remember(sessions,isAgents,search,statusFilter,pins,lucid) {
-        if(isAgents) filteredAgentRoster(sessions.map {
-            if(lucidMatches(it,lucid) && !it.isAgent) it.copy(agent="lucid",isAgent=true) else it
-        },search,statusFilter,pins) else emptyList()
+    val lucid=m.lucidDirectory
+    val herdrSession=m.rosterHerdrSession
+    val displayRows=remember(sessions,lucid,herdrSession) {sessions.map {it.withLucidCard(lucid,herdrSession)}}
+    val agentRows=remember(displayRows,isAgents,search,statusFilter,pins) {
+        if(isAgents) filteredAgentRoster(displayRows,search,statusFilter,pins) else emptyList()
     }
     val (pinnedAgents,ordinaryAgents)=remember(agentRows,pins) {agentRows.partition {it.address in pins}}
     val pinnedStripLabel=stringResource(R.string.roster_agent_pinned_strip)
-    val workspaces=remember(sessions,isAgents,search,statusFilter) {
-        if(isAgents) emptyList() else filteredSpacesRoster(sessions,search,statusFilter)
+    val workspaces=remember(displayRows,isAgents,search,statusFilter) {
+        if(isAgents) emptyList() else filteredSpacesRoster(displayRows,search,statusFilter)
     }
     fun resetResultsPosition() {
         searchScope.launch {listState.scrollToItem(0)}
@@ -3851,7 +3889,7 @@ internal val pinnedStripArrangement = Arrangement.spacedBy(8.dp, Alignment.Cente
     var toolbarPx by remember {mutableIntStateOf(0)}
     val toolbarHeight=maxOf(64.dp,with(LocalDensity.current) {toolbarPx.toDp()})
     val fadeHeight=toolbarHeight+18.dp
-    val notice=m.switchMessage.takeIf {it.isNotBlank()}
+    val notice=agentRosterBanner(m.connectingRoster,m.checkingLucid,m.switchMessage)
     var noticePx by remember {mutableIntStateOf(0)}
     val noticeHeight=if(notice==null) 0.dp else with(LocalDensity.current) {noticePx.toDp()}
     val controlsBottom=toolbarHeight+noticeHeight
@@ -3945,7 +3983,7 @@ internal val pinnedStripArrangement = Arrangement.spacedBy(8.dp, Alignment.Cente
                     PocketIconControl(
                         label=stringResource(R.string.agent_roster_new_terminal),
                         onClick={if(m.switchingTuiAgents) showCreateOptions=true else m.createPlainTerminal()},
-                        enabled=!m.switchBusy,
+                        enabled=!m.switchBusy && !m.checkingLucid,
                     ) { ink ->
                         Canvas(Modifier.size(24.dp)) {
                             val center=size.width/2
@@ -3974,8 +4012,16 @@ internal val pinnedStripArrangement = Arrangement.spacedBy(8.dp, Alignment.Cente
                     modifier=Modifier.fillMaxWidth().onSizeChanged {noticePx=it.height},
                     color=theme.surface,
                 ) {
-                    Text(notice,fontSize=16.sp,modifier=Modifier.padding(horizontal=16.dp,vertical=8.dp)
-                        .semantics {liveRegion=LiveRegionMode.Polite})
+                    Column(Modifier.padding(horizontal=16.dp,vertical=8.dp)) {
+                        Row(verticalAlignment=Alignment.CenterVertically) {
+                            Text(notice,fontSize=16.sp,modifier=Modifier.weight(1f).semantics {liveRegion=LiveRegionMode.Polite})
+                            if(m.checkingLucid || m.connectingRoster) CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
+                        }
+                        if(m.canRetryLucid) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
+                            TextButton(onClick=m::openLucidRetryTerminal) {Text(stringResource(R.string.roster_open_terminal))}
+                            TextButton(onClick=m::retryLucidSelection) {Text("Retry")}
+                        }
+                    }
                 }
             }
         }
@@ -4011,13 +4057,14 @@ private fun LazyListScope.rosterRows(m:PocketModel,rows:List<CoreSession>,spaces
 
 @Composable private fun AgentRosterRow(m:PocketModel,session:CoreSession,spacesMode:Boolean,pinnedTile:Boolean=false) {
     val actual=m.switchSessions.singleOrNull {it.address==session.address} ?: session
-    val native=!spacesMode && lucidMatches(actual,m.lucidAdvertisements)
+    val offersLucid=actual.offersLucidCard(m.lucidDirectory,m.rosterHerdrSession)
     AgentPickerRow(
         session=session,
         current=session.address==m.activeCoreAddress,
         tui=m.switchingTuiAgents,
-        enabled=!m.switchBusy,
-        onClick={if(native) m.chooseLucidOrTerminal(actual) else m.chooseAgent(actual)},
+        enabled=!m.switchBusy && !m.checkingLucid,
+        onClick={m.chooseLucidOrTerminal(actual)},
+        onOpenTerminal=if(offersLucid) {{m.openRosterTerminal(actual)}} else null,
         onRename=if(m.canSwitchAgents && m.switchingTuiAgents && actual.tuiLocation!=null) {{m.askToRename(actual)}} else null,
         onTogglePin=if(m.canPinAgent(actual)) {{m.toggleAgentPin(actual)}} else null,
         pinned=m.isAgentPinned(session),

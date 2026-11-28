@@ -21,3 +21,10 @@ internal fun agentRosterNotice(
     confirmation:String?,
     interruption:String?,
 ):String = confirmation ?: interruption ?: if(liveCount==0) "No live ${backendLabel} sessions found." else ""
+
+/** A pending lookup is transient UI, never a stored notice left behind by navigation. */
+internal fun agentRosterBanner(connecting:Boolean,checkingLucid:Boolean,message:String):String? = when {
+    connecting -> "Connecting to SSH…"
+    checkingLucid -> "Checking for Lucid chat…"
+    else -> message.takeIf {it.isNotBlank()}
+}

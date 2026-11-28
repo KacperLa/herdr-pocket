@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.*
@@ -19,7 +18,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.geometry.Offset
@@ -50,26 +48,43 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 internal val lucidPaneId=Regex("[A-Za-z0-9]{1,40}:p[A-Za-z0-9]{1,40}")
-internal data class LucidAdvertisement(val paneId:String,val label:String)
-internal const val LUCID_DISCOVERY_MAX_BYTES=100_000
+internal data class LucidAdvertisement(val paneId:String,val label:String,val socketPath:String,val herdrSession:String?=null)
+internal val lucidSocketName=Regex("pocket-[0-9a-f]{20}\\.sock")
+internal val lucidIndexedSocketName=Regex("p2-([0-9a-f]{20})[0-9a-f]{12}\\.sock")
+internal fun lucidPaneIndex(session:String?,paneId:String):String? {
+    if(!lucidPaneId.matches(paneId)) return null
+    val scope=session ?: "default"
+    if(TuiAgents.parseSession(scope)!=scope) return null
+    val raw="lucid-pocket-v2\u0000$scope\u0000$paneId".toByteArray(Charsets.UTF_8)
+    return java.security.MessageDigest.getInstance("SHA-256").digest(raw).take(10)
+        .joinToString("") {it.toUByte().toString(16).padStart(2,'0')}
+}
+internal fun lucidIndexedSocketKey(path:String):String? =
+    lucidIndexedSocketName.matchEntire(path.substringAfterLast('/'))?.groupValues?.get(1)
 
-internal fun parseLucidAdvertisements(text:String):Map<String,LucidAdvertisement> = runCatching {
-    if(text.length !in 1..LUCID_DISCOVERY_MAX_BYTES || text.trimEnd().contains('\n')) return emptyMap()
-    val body=JSONObject(text)
-    if(body.optInt("version")!=1) return emptyMap()
-    val sessions=body.optJSONArray("sessions") ?: return emptyMap()
-    if(sessions.length()>128) return emptyMap()
-    val result=mutableMapOf<String,LucidAdvertisement>()
-    val duplicates=mutableSetOf<String>()
-    for(index in 0 until sessions.length()) {
-        val row=sessions.optJSONObject(index) ?: continue
-        val id=row.optString("paneId")
-        if(!lucidPaneId.matches(id)) continue
-        val ad=LucidAdvertisement(id,lucidSafeDisplay(row.optString("label"),100).ifBlank {"Lucid ACP"})
-        if(result.put(id,ad)!=null) duplicates.add(id)
-    }
-    result - duplicates
-}.getOrDefault(emptyMap())
+internal const val LUCID_DESCRIPTION_MAX_BYTES=1024
+
+internal fun isLucidRegistrySocketName(name:String):Boolean =
+    lucidSocketName.matches(name) || lucidIndexedSocketName.matches(name)
+
+internal fun lucidSocketPath(home:String,name:String):String? {
+    if(!isLucidRegistrySocketName(name) || !home.startsWith("/") || home.any(Char::isISOControl) ||
+        home.trimEnd('/').split('/').any {it=="." || it==".."}) return null
+    return "${home.trimEnd('/')}/.lucid-pocket/$name".takeIf {it.toByteArray(Charsets.UTF_8).size<=103}
+}
+
+internal fun parseLucidDescription(row:JSONObject,socketPath:String):LucidAdvertisement? {
+    if(row.opt("version")!=1) return null
+    val id=row.opt("paneId") as? String ?: return null
+    val label=row.opt("label") as? String ?: return null
+    if(!lucidPaneId.matches(id) || label.length>100) return null
+    val session=if(row.has("herdrSession")) (row.opt("herdrSession") as? String)
+        ?.takeIf {TuiAgents.parseSession(it)==it} ?: return null else null
+    return LucidAdvertisement(id,lucidSafeDisplay(label,100).ifBlank {"Lucid ACP"},socketPath,session)
+}
+
+internal fun uniqueLucidAdvertisements(rows:List<LucidAdvertisement>):Map<String,LucidAdvertisement> =
+    rows.groupBy {it.paneId}.mapNotNull {(_,v)->v.singleOrNull()}.associateBy {it.paneId}
 
 internal fun lucidMatches(session:CoreSession,ads:Map<String,LucidAdvertisement>):Boolean =
     session.state=="live" && session.tuiLocation?.paneId?.let(ads::containsKey)==true
@@ -79,13 +94,13 @@ internal class LucidTunnel(val input:InputStream,val output:OutputStream,private
     override fun close() {if(closed.compareAndSet(false,true)) disconnect()}
 }
 
-private fun readLucidRecord(input:InputStream):JSONObject? {
+internal fun readLucidRecord(input:InputStream,maxBytes:Int=410000):JSONObject? {
     val bytes=ByteArrayOutputStream()
     while(true) {
         val next=input.read()
         if(next==-1) return if(bytes.size()==0) null else throw IOException("Incomplete Lucid event")
         if(next==10) return JSONObject(bytes.toString("UTF-8"))
-        if(bytes.size()>=410000) throw IOException("Lucid event is too large")
+        if(bytes.size()>=maxBytes) throw IOException("Lucid event is too large")
         bytes.write(next)
     }
 }
@@ -100,7 +115,7 @@ internal fun lucidSafeDisplay(text:String,max:Int=16000)=text.take(max).filterNo
 }
 
 @Composable
-internal fun LucidChatScreen(open:()->LucidTunnel,title:String,overlay:Boolean,voice:PocketLiveVoice,voiceLink:LucidVoiceLink,
+internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:String?,title:String,overlay:Boolean,voice:PocketLiveVoice,voiceLink:LucidVoiceLink,
     dictationAutoSend:Boolean,onBack:()->Unit,onDetails:()->Unit,
 ) {
     val scope=rememberCoroutineScope()
@@ -150,7 +165,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,title:String,overlay:Boolean,v
                 closeTunnel={live.close()}
                 coroutineScope {
                     val hello=JSONObject().put("op","hello").put("version",1)
-                        .put("instance",instance).put("after",after)
+                        .put("paneId",paneId).put("herdrSession",herdrSession).put("instance",instance).put("after",after)
                     val writer=launch(Dispatchers.IO) {
                         fun write(row:JSONObject){live.output.write((row.toString()+"\n").toByteArray(Charsets.UTF_8));live.output.flush()}
                         write(hello)
@@ -168,6 +183,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,title:String,overlay:Boolean,v
                             when(row.optString("type")) {
                                 "hello" -> {
                                     check(row.optInt("version")==1)
+                                    if(herdrSession!=null) check(row.opt("paneId")==paneId && row.opt("herdrSession")==herdrSession)
                                     receivedHello=true
                                     handshakeTimer.cancel()
                                     if(row.optBoolean("reset")) history.clear()
@@ -209,12 +225,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,title:String,overlay:Boolean,v
                                         "done" -> if(ready) busy=false
                                     }
                                     val follow=ready && !list.isScrollInProgress && !list.canScrollForward
-                                    val previous=history.lastOrNull()
-                                    if(row.optString("type")=="text" && previous?.optString("type")=="text" &&
-                                        previous.optString("text").length + row.optString("text").length <= 48000) {
-                                        history[history.lastIndex]=JSONObject().put("type","text").put("seq",previous.optLong("seq"))
-                                            .put("text",previous.optString("text")+row.optString("text"))
-                                    } else history.add(row)
+                                    appendLucidHistory(history,row)
                                     if(history.size>250) history.removeAt(0)
                                     while(history.count {it.optString("type")=="image"}>8) history.removeAt(history.indexOfFirst {it.optString("type")=="image"})
                                     if(follow) followLatest()
@@ -268,14 +279,13 @@ internal fun LucidChatScreen(open:()->LucidTunnel,title:String,overlay:Boolean,v
 
     LaunchedEffect(Unit) {connect()}
     LaunchedEffect(ready) {if(ready) followLatest()}
-    val headerHeight=agentSessionControlSize()+12.dp
-    val fadeHeight=headerHeight+16.dp
+    val header=agentSessionHeaderMetrics()
     Box(Modifier.fillMaxSize().then(if(overlay) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier)
         .safeDrawingPadding().imePadding()) {
         Column(Modifier.fillMaxSize().padding(start=12.dp,end=12.dp,bottom=12.dp),
             verticalArrangement=Arrangement.spacedBy(8.dp)) {
             if(!ready) {
-                Box(Modifier.weight(1f).fillMaxWidth().padding(top=headerHeight),contentAlignment=Alignment.Center) {
+                Box(Modifier.weight(1f).fillMaxWidth().padding(top=header.height),contentAlignment=Alignment.Center) {
                     Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
                         if(job!=null || status==null) {
                             CircularProgressIndicator()
@@ -288,18 +298,24 @@ internal fun LucidChatScreen(open:()->LucidTunnel,title:String,overlay:Boolean,v
                 }
             } else {
             LazyColumn(state=list,modifier=Modifier.weight(1f).fillMaxWidth(),
-                contentPadding=PaddingValues(top=fadeHeight+4.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                contentPadding=PaddingValues(top=header.fadeHeight+4.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 items(history,key={it.optLong("seq")}) { row ->
                     when(row.optString("type")) {
                         "user","text" -> Surface(shape=PocketPanelShape,color=if(row.optString("type")=="user") PocketInk.copy(alpha=.12f) else PocketBlack) {
                             Column(Modifier.fillMaxWidth().padding(10.dp)) {
-                                Text(if(row.optString("type")=="user") "You" else "Agent",style=MaterialTheme.typography.labelLarge)
+                                if(!row.optBoolean("continuesReply"))
+                                    Text(if(row.optString("type")=="user") "You" else "Agent",style=MaterialTheme.typography.labelLarge)
                                 SelectionContainer {Text(lucidSafeDisplay(row.optString("text"),48000))}
                             }
                         }
-                        "progress" -> Text(lucidSafeDisplay(listOf(row.optString("title"),row.optString("status")).filter(String::isNotBlank).joinToString(" · ")),
-                            style=MaterialTheme.typography.bodyMedium)
-                        "plan" -> row.events("entries").forEach {Text(lucidSafeDisplay(it.optString("text")+" · "+it.optString("status")))}
+                        "progress" -> lucidSafeDisplay(listOf(row.optString("title"),row.optString("status"))
+                            .filter(String::isNotBlank).joinToString(" · ")).takeIf(String::isNotBlank)?.let {
+                                LucidStatusUpdate("Progress",listOf(it))
+                            }
+                        "plan" -> LucidStatusUpdate("Plan",row.events("entries").map { entry ->
+                            lucidSafeDisplay(listOf(entry.optString("text"),entry.optString("status"))
+                                .filter(String::isNotBlank).joinToString(" · "))
+                        }.filter(String::isNotBlank))
                         "permission" -> if(row.optString("permissionId") !in permissions) {
                             val id=row.optString("permissionId")
                             val result=history.lastOrNull {it.optString("type")=="permissionResolved" && it.optString("permissionId")==id}
@@ -334,7 +350,8 @@ internal fun LucidChatScreen(open:()->LucidTunnel,title:String,overlay:Boolean,v
                     }
                 }
             }
-            val inCall=voice.phase.showsSpeakerSlot
+            val inCall=voice.phase.showsCallControls
+            voice.audioNotice?.let {Text(it,Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
             val showCall=body.isBlank() && (voice.canStartFromDock || inCall)
             if(inCall && !showCall && !overlay) LiveVoiceDockControl(voice,inputEnabled=true)
             val trailing:@Composable ()->Unit = {
@@ -343,7 +360,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,title:String,overlay:Boolean,v
                     pendingDecision==null && permissions.isEmpty() && !overlay,onSend={submitMessage(body)})
             }
             if(!inCall && !overlay) TerminalDictationControls(
-                enabled=true,terminalIdentity={connection.takeIf {ready && !voice.phase.showsSpeakerSlot}},
+                enabled=true,terminalIdentity={connection.takeIf {ready && !voice.phase.showsCallControls}},
                 send={id, transcript, autoSend, allowed, completed ->
                     val draft=lucidDictationDraft(body,transcript)
                     if(!allowed() || !ready || id!==connection || draft==null) false
@@ -356,14 +373,10 @@ internal fun LucidChatScreen(open:()->LucidTunnel,title:String,overlay:Boolean,v
                 pressEnter=dictationAutoSend,onExclusiveDock={},chat=true,
             ) {mic -> LucidMessageCapsule(body,{body=it.take(12000)},busy,mic,trailing)}
             else LucidMessageCapsule(body,{body=it.take(12000)},busy,
-                {if(inCall && !overlay) LiveVoiceSpeakerButton(voice,inputEnabled=true)},trailing)
+                {if(inCall && !overlay) LiveVoiceAudioControls(voice)},trailing)
             }
         }
-        Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(fadeHeight)
-            .background(Brush.verticalGradient(0f to PocketBlack.copy(alpha=.97f),.45f to PocketBlack.copy(alpha=.76f),
-                .78f to PocketBlack.copy(alpha=.25f),1f to PocketBlack.copy(alpha=0f))))
-        AgentSessionHeader(title,"Back to agents",onBack,onDetails,
-            modifier=Modifier.align(Alignment.TopStart).padding(horizontal=12.dp,vertical=6.dp))
+        AgentSessionHeader(title,"Back to agents",onBack,onDetails,modifier=Modifier.align(Alignment.TopStart))
     }
     if(ready && !overlay) ask?.let { permission ->
         val id=permission.optString("permissionId")
@@ -424,6 +437,16 @@ internal fun lucidDictationDraft(current:String,transcript:String):String? {
             drawLine(color,top,Offset(size.width*.23f,size.height*.49f),stroke,StrokeCap.Round)
             drawLine(color,top,Offset(size.width*.77f,size.height*.49f),stroke,StrokeCap.Round)
         }
+    }
+}
+
+@Composable
+private fun LucidStatusUpdate(label:String,lines:List<String>) {
+    if(lines.isEmpty()) return
+    Column(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=4.dp),
+        verticalArrangement=Arrangement.spacedBy(2.dp)) {
+        Text(label,style=MaterialTheme.typography.labelSmall,color=PocketInk.copy(alpha=.75f))
+        lines.forEach {Text(it,style=MaterialTheme.typography.bodyMedium,color=PocketInk.copy(alpha=.82f))}
     }
 }
 

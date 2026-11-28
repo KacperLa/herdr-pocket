@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.sp
     tui: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
+    onOpenTerminal: (() -> Unit)?=null,
     onRename: (() -> Unit)?=null,
     onTogglePin: (() -> Unit)?=null,
     pinned: Boolean=false,
@@ -120,6 +121,7 @@ import androidx.compose.ui.unit.sp
         border=if(showCurrentHighlight) BorderStroke(1.dp,scheme.primary) else null,
         modifier=Modifier.fillMaxWidth().heightIn(min=64.dp).clip(shape)
             .combinedClickable(enabled=enabled,role=Role.Button,onClick=onClick,
+                onClickLabel=if(onOpenTerminal!=null) stringResource(R.string.roster_open_lucid_chat) else null,
                 onLongClickLabel=menuLabel,
                 onLongClick=if(canOpenMenu) ({menuOpen=true}) else onRename)
             .then(if(compactAgent || spacesMode) Modifier else Modifier.semantics {selected=current})
@@ -128,7 +130,13 @@ import androidx.compose.ui.unit.sp
         if(pinnedTile) {
             Column(Modifier.fillMaxWidth().padding(horizontal=6.dp,vertical=8.dp),
                 horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                AgentFaceAvatar(avatarScope,session.address,avatarStatus,statusLabel,diameter=68.dp)
+                if(onOpenTerminal==null) {
+                    AgentFaceAvatar(avatarScope,session.address,avatarStatus,statusLabel,diameter=68.dp)
+                } else Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.SpaceBetween) {
+                    AgentFaceAvatar(avatarScope,session.address,avatarStatus,statusLabel,diameter=52.dp)
+                    RosterTerminalButton(name,enabled,onOpenTerminal)
+                }
                 Text(name,color=foreground,fontSize=17.sp,fontWeight=FontWeight.SemiBold,textAlign=TextAlign.Center,
                     maxLines=2,overflow=TextOverflow.Ellipsis)
             }
@@ -175,6 +183,7 @@ import androidx.compose.ui.unit.sp
                     }
                 }
             }
+            if(onOpenTerminal!=null) RosterTerminalButton(name,enabled,onOpenTerminal)
         }
       }
       PocketMenu(expanded=menuOpen && enabled && canOpenMenu,onDismissRequest={menuOpen=false}) {
@@ -200,15 +209,26 @@ import androidx.compose.ui.unit.sp
 @Composable internal fun TerminalAvatar(diameter:androidx.compose.ui.unit.Dp=54.dp) {
     val ink=MaterialTheme.colorScheme.onSurfaceVariant
     Box(Modifier.size(diameter).background(ink.copy(alpha=0.15f),CircleShape),contentAlignment=Alignment.Center) {
-        Canvas(Modifier.size(diameter*(29f/54f))) {
-            val stroke=(diameter*(2f/54f)).toPx()
-            fun p(x:Float,y:Float)=Offset(size.width*x,size.height*y)
-            drawRoundRect(ink,topLeft=p(.10f,.18f),size=Size(size.width*.80f,size.height*.64f),
-                cornerRadius=androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()),style=Stroke(width=stroke))
-            drawLine(ink,p(.29f,.39f),p(.42f,.50f),stroke,StrokeCap.Round)
-            drawLine(ink,p(.42f,.50f),p(.29f,.61f),stroke,StrokeCap.Round)
-            drawLine(ink,p(.53f,.61f),p(.72f,.61f),stroke,StrokeCap.Round)
-        }
+        RosterTerminalGlyph(ink,diameter*(29f/54f),(diameter*(2f/54f)))
+    }
+}
+
+@Composable private fun RosterTerminalButton(name:String,enabled:Boolean,onClick:()->Unit) {
+    PocketIconControl(label=stringResource(R.string.roster_open_named_terminal,name),onClick=onClick,
+        diameter=48.dp,enabled=enabled) {ink -> RosterTerminalGlyph(ink,24.dp,PocketGlyphStroke)}
+}
+
+@Composable private fun RosterTerminalGlyph(
+    ink:Color,diameter:androidx.compose.ui.unit.Dp,strokeWidth:androidx.compose.ui.unit.Dp,
+) {
+    Canvas(Modifier.size(diameter)) {
+        val stroke=strokeWidth.toPx()
+        fun p(x:Float,y:Float)=Offset(size.width*x,size.height*y)
+        drawRoundRect(ink,topLeft=p(.10f,.18f),size=Size(size.width*.80f,size.height*.64f),
+            cornerRadius=androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()),style=Stroke(width=stroke))
+        drawLine(ink,p(.29f,.39f),p(.42f,.50f),stroke,StrokeCap.Round)
+        drawLine(ink,p(.42f,.50f),p(.29f,.61f),stroke,StrokeCap.Round)
+        drawLine(ink,p(.53f,.61f),p(.72f,.61f),stroke,StrokeCap.Round)
     }
 }
 

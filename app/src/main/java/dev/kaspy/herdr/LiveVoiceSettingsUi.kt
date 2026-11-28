@@ -11,120 +11,127 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.Checkbox
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.maxLength
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextFieldLabelPosition
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LiveVoiceServiceSettings(voice:PocketLiveVoice) {
-    var profile by remember(voice.profile) {mutableStateOf(voice.profile)}
-    var endpoint by remember(voice.endpoint) {mutableStateOf(voice.endpoint.orEmpty())}
-    var key by remember(voice.endpoint,voice.profile) {mutableStateOf("")}
-    var extractor by remember(voice.extractorUrl) {mutableStateOf(voice.extractorUrl)}
-    var model by remember(voice.extractorModel) {mutableStateOf(voice.extractorModel)}
-    var extractorKey by remember(voice.extractorUrl) {mutableStateOf("")}
-    var disableThinking by remember(voice.disableExtractionThinking) {mutableStateOf(voice.disableExtractionThinking)}
+    var profile by remember(voice) {mutableStateOf(voice.profile)}
+    var endpoint by remember(voice) {mutableStateOf(voice.endpoint.orEmpty())}
+    // Never put the saved key, or its mask, into editable or saveable text state.
+    val key=remember(voice) {TextFieldState()}
+    var urlEdited by remember(voice) {mutableStateOf(false)}
+    var urlFocused by remember(voice) {mutableStateOf(false)}
+    var keyFocused by remember(voice) {mutableStateOf(false)}
+    val focus=LocalFocusManager.current
     val normalizedEndpoint=LiveVoiceProtocol.normalizeEndpoint(endpoint.trim())
-    var shareCodexProgress by remember(voice.shareCodexProgress,profile,normalizedEndpoint) {
-        mutableStateOf(profile==LiveVoiceProfile.FOSS_LIVE && profile==voice.profile &&
-            normalizedEndpoint==voice.endpoint && voice.shareCodexProgress)
+    val savedKey=voice.hasSavedApiKey(profile,normalizedEndpoint)
+    val showSavedMask=savedKey && key.text.isEmpty()
+    val sameScope=profile==voice.profile && normalizedEndpoint==voice.endpoint
+    val enteredKey=key.text.toString().trim()
+    val status=liveVoiceConnectionStatus(profile,normalizedEndpoint,enteredKey,savedKey,sameScope)
+    val urlError=if(status==LiveVoiceConnectionStatus.INVALID_URL &&
+        (urlEdited || voice.endpoint!=null || endpoint.isNotEmpty()))
+        if(endpoint.isBlank()) "Enter a Live URL." else "Enter a valid HTTPS or WSS URL." else null
+    val keyError=when {
+        enteredKey.isNotEmpty() && !LiveVoiceProtocol.validBearer(enteredKey) ->
+            "Use an API key without spaces or line breaks."
+        status==LiveVoiceConnectionStatus.MISSING_KEY -> "Enter an API key for this service and URL."
+        else -> null
     }
-    var requireReview by remember(voice.requireReview,profile,normalizedEndpoint) {
-        mutableStateOf(if(profile==voice.profile && normalizedEndpoint==voice.endpoint) voice.requireReview else true)
+    val saveConnection:()->Unit = {
+        if(voice.saveConnection(profile,endpoint,key.text.toString().trim())) key.clearText()
     }
+    // The settings screen can disappear without a focus-loss event (Android Back).
+    val saveOnExit by rememberUpdatedState(saveConnection)
+    DisposableEffect(voice) {onDispose {saveOnExit()}}
+
     Text("Choose a trusted Live service. For an OpenAI-backed service, keep the OpenAI project key on your proxy and use its client key here.")
     for (option in LiveVoiceProfile.entries) {
-        TextButton(onClick={profile=option;key=""},enabled=profile!=option) {Text(when(option) {
+        TextButton(onClick={
+            profile=option
+            key.clearText()
+            saveConnection()
+        },enabled=profile!=option) {Text(when(option) {
             LiveVoiceProfile.GPT_LIVE -> "GPT Live compatible"
             LiveVoiceProfile.FOSS_LIVE -> "FOSS-Live"
             LiveVoiceProfile.RELAY_TICKET -> "One-time relay ticket"
         })}
     }
-    OutlinedTextField(value=endpoint,onValueChange={endpoint=it.take(2048)},singleLine=true,
-        label={Text("Live secure URL")},modifier=Modifier.fillMaxWidth(),
-        keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri))
-    if(profile!=LiveVoiceProfile.RELAY_TICKET) OutlinedTextField(value=key,onValueChange={key=it.take(2048)},
-        label={Text("Live API key")},singleLine=true,visualTransformation=PasswordVisualTransformation(),
-        keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),modifier=Modifier.fillMaxWidth())
-    Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
-        .toggleable(requireReview,role=Role.Checkbox,onValueChange={requireReview=it}),
-        verticalAlignment=Alignment.CenterVertically,
-        horizontalArrangement=Arrangement.spacedBy(10.dp),
-    ) {
-        Checkbox(checked=requireReview,onCheckedChange=null)
-        Column {
-            Text("Review agent requests and replies")
-            Text("When off, the selected agent may receive fresh voice requests and your Live endpoint may receive verified stored replies without asking, even while the screen is locked. Terminal approvals and screen-based replies still need review.")
-        }
-    }
-    if(profile==LiveVoiceProfile.FOSS_LIVE) {
-        Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
-            .toggleable(shareCodexProgress,role=Role.Checkbox,onValueChange={shareCodexProgress=it}),
-            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-            Checkbox(checked=shareCodexProgress,onCheckedChange=null)
-            Column {
-                Text("Share Codex progress with Live Voice")
-                Text("Automatically sends Codex progress for requests started in this call to your FOSS-Live endpoint, even while the screen is locked. Your review setting for requests and replies is unchanged.")
-            }
-        }
-    }
-    Text("Codex, Claude Code, OpenCode, and nobs use stored replies over SSH, without an extraction model. For other agents, the optional service below receives visible terminal text.")
-    OutlinedTextField(value=extractor,onValueChange={extractor=it.take(2048)},singleLine=true,
-        label={Text("Extraction URL (full chat completions endpoint)")},modifier=Modifier.fillMaxWidth(),
-        keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri))
-    OutlinedTextField(value=model,onValueChange={model=it.take(160)},singleLine=true,
-        label={Text("Extraction model")},modifier=Modifier.fillMaxWidth())
-    OutlinedTextField(value=extractorKey,onValueChange={extractorKey=it.take(2048)},singleLine=true,
-        label={Text("Extraction API key (if required)")},visualTransformation=PasswordVisualTransformation(),
-        keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),modifier=Modifier.fillMaxWidth())
-    Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
-        .toggleable(disableThinking,role=Role.Checkbox,onValueChange={disableThinking=it}),
-        verticalAlignment=Alignment.CenterVertically,
-        horizontalArrangement=Arrangement.spacedBy(10.dp),
-    ) {
-        Checkbox(checked=disableThinking,onCheckedChange=null)
-        Column {
-            Text("Disable thinking for extraction")
-            Text("For llama.cpp-compatible servers. Affects only Pocket’s extraction requests.")
-        }
-    }
-    if(voice.settingsSaved) Text("Live Voice settings saved. Blank key fields keep the saved keys when their URLs are unchanged.")
-    TextButton(onClick={
-        voice.configure(profile,endpoint.trim(),key.trim(),extractor.trim(),model.trim(),extractorKey.trim(),disableThinking,requireReview,shareCodexProgress)
-        key="";extractorKey=""
-    },enabled=LiveVoiceProtocol.normalizeEndpoint(endpoint.trim())!=null &&
-        PocketLiveVoice.extractionSettingsValid(extractor.trim(),model.trim()) &&
-        (extractor.isNotBlank() || extractorKey.isBlank())) {Text("Save Live Voice settings")}
-    val extractionMatchesSaved=extractor.trim()==voice.extractorUrl && model.trim()==voice.extractorModel &&
-        extractorKey.isEmpty() && voice.extractorUrl.isNotEmpty() && disableThinking==voice.disableExtractionThinking
-    TextButton(onClick=voice::testSavedExtraction,enabled=extractionMatchesSaved && !voice.extractionChecking) {
-        Text(if(voice.extractionChecking) "Testing extraction…" else "Test saved extraction")
-    }
-    voice.extractionCheckResult?.let {
-        Text(it,modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})
-    }
+    OutlinedTextField(value=endpoint,onValueChange={
+        val next=it.take(2048)
+        if(LiveVoiceProtocol.normalizeEndpoint(next.trim())!=LiveVoiceProtocol.normalizeEndpoint(endpoint.trim()))
+            key.clearText()
+        endpoint=next
+        urlEdited=true
+    },singleLine=true,label={Text("Live secure URL")},
+        modifier=Modifier.fillMaxWidth().onFocusChanged {
+            val wasFocused=urlFocused
+            urlFocused=it.isFocused
+            if(wasFocused && !urlFocused) saveConnection()
+        },
+        isError=urlError!=null,supportingText=urlError?.let { error -> {Text(error)} },
+        keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri,imeAction=ImeAction.Done),
+        keyboardActions=KeyboardActions(onDone={focus.clearFocus();saveConnection()}))
+    if(profile!=LiveVoiceProfile.RELAY_TICKET) OutlinedSecureTextField(
+        state=key,
+        label={Text("Live API key")},
+        labelPosition=TextFieldLabelPosition.Attached(alwaysMinimize=savedKey),
+        placeholder=if(showSavedMask) {{Text("••••••••",Modifier.clearAndSetSemantics {})}} else null,
+        modifier=Modifier.fillMaxWidth().onFocusChanged {
+            val wasFocused=keyFocused
+            keyFocused=it.isFocused
+            if(wasFocused && !keyFocused) saveConnection()
+        }.semantics {
+            if(showSavedMask) stateDescription="API key saved"
+        },
+        isError=keyError!=null,
+        supportingText=keyError?.let {error -> {Text(error)}},
+        keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password,imeAction=ImeAction.Done),
+        onKeyboardAction={focus.clearFocus();saveConnection()},
+        inputTransformation=InputTransformation.maxLength(2048),
+        textObfuscationMode=TextObfuscationMode.Hidden,
+    )
+    Text(when {
+        status==LiveVoiceConnectionStatus.UNCHANGED -> "Live connection saved."
+        (urlError!=null || keyError!=null) && voice.endpoint!=null -> "Your last saved connection is unchanged."
+        urlError!=null || keyError!=null -> "Changes aren’t saved yet."
+        else -> "Connection changes save when you finish editing."
+    })
+    Text("The call button starts Live Voice immediately. Calls send microphone audio and verified Lucid replies to your configured service and can continue while the screen is locked. Tool approvals stay in Lucid chat.")
     var diagnosticReport by remember {mutableStateOf<String?>(null)}
     TextButton(onClick={diagnosticReport=voice.diagnosticText()}) {Text("View diagnostics")}
     diagnosticReport?.let { report ->
@@ -133,7 +140,7 @@ internal fun LiveVoiceServiceSettings(voice:PocketLiveVoice) {
             text={
                 Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     Text("Recent events from this app session. No API keys, server URLs, terminal text, or transcripts.")
-                    Text(report.ifEmpty {"No diagnostic events yet. Run the extraction test or try a call first."},
+                    Text(report.ifEmpty {"No diagnostic events yet. Try a call first."},
                         modifier=Modifier.heightIn(max=280.dp).verticalScroll(rememberScrollState()),fontFamily=FontFamily.Monospace)
                 }
             },
@@ -142,7 +149,13 @@ internal fun LiveVoiceServiceSettings(voice:PocketLiveVoice) {
             }},
             dismissButton={TextButton(onClick={diagnosticReport=null}) {Text("Close")}})
     }
-    if(voice.endpoint!=null) TextButton(onClick={voice.clearConfiguration()}) {Text("Remove Live Voice settings and keys")}
+    if(voice.endpoint!=null) TextButton(onClick={
+        endpoint=""
+        profile=LiveVoiceProfile.RELAY_TICKET
+        key.clearText()
+        urlEdited=false
+        voice.clearConfiguration()
+    }) {Text("Remove Live Voice settings and keys")}
 }
 
 @Composable
@@ -150,82 +163,23 @@ internal fun LiveVoiceDialogs(voice:PocketLiveVoice) {
     val activity=LocalActivity.current as? ComponentActivity
     voice.ticketAnchor?.let {anchor ->
         var ticket by remember(anchor) {mutableStateOf("")}
-        var bottomLines by remember(anchor) {mutableStateOf(voice.savedIgnoreBottomLines(anchor).toString())}
-        val bottom=bottomLines.toIntOrNull()?.takeIf {it in 0..LiveExtractionWindow.MAX_IGNORED_LINES}
-        PocketDialog(onDismissRequest=voice::cancelTicket,title={Text("Start Live Voice?")},
-            text={
-                Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                    if(anchor.lucid!=null) Text("Microphone audio and verified Lucid replies go to your Live endpoint. FOSS-Live also receives public progress for requests from this call. Tool approvals stay in Lucid chat.")
-                    else Text("Microphone audio goes to your Live endpoint. Codex, Claude Code, OpenCode, and nobs use stored replies over SSH. Other agents use the optional extraction service, which receives visible terminal snapshots.")
-                    Text(if(voice.requireReview) "Pocket asks before submitting a prompt or sharing a reply."
-                        else "Review is off: Pocket can send fresh voice requests and read verified stored replies without asking. Terminal approvals and screen-based replies still need review.")
-                    if(voice.profile==LiveVoiceProfile.FOSS_LIVE && voice.shareCodexProgress)
-                        Text("Codex progress for requests from this call is shared automatically with your FOSS-Live endpoint.")
-                    Text("A call stays on when the screen locks. When Android allows notifications, you can end it from the Live Voice notification.")
-                    Text("Live: "+(voice.endpoint.orEmpty()))
-                    if(anchor.lucid==null && voice.extractorUrl.isNotEmpty()) Text("Optional extractor: "+voice.extractorUrl)
-                    if(anchor.lucid==null && voice.extractorUrl.isNotEmpty()) OutlinedTextField(value=bottomLines,onValueChange={ value ->
-                        if(value.length<=2 && value.all {it in '0'..'9'}) bottomLines=value
-                    },label={Text("Ignore bottom lines")},singleLine=true,isError=bottomLines.isNotEmpty() && bottom==null,
-                        supportingText={Text("0–${LiveExtractionWindow.MAX_IGNORED_LINES}. Only applies to the optional extractor for other agents.")},
-                        keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),modifier=Modifier.fillMaxWidth())
-                    if(voice.profile==LiveVoiceProfile.RELAY_TICKET) OutlinedTextField(value=ticket,onValueChange={ticket=it.take(160)},
-                        label={Text("One-time relay ticket")},singleLine=true,
-                        keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),
-                        visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
-                }
-            },
-            confirmButton={TextButton(onClick={
-                val foreground=activity?.takeIf {it.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)}
-                if(foreground!=null && bottom!=null) {
-                    val submitted=ticket.trim()
-                    ticket=""
-                    voice.start(foreground,submitted,bottom)
-                }
-            }, enabled=activity!=null && bottom!=null && (voice.profile!=LiveVoiceProfile.RELAY_TICKET || LiveVoiceProtocol.validTicket(ticket.trim()))) {Text("Start call")}},
-            dismissButton={TextButton(onClick=voice::cancelTicket){Text("Cancel")}})
-    }
-    voice.review?.let {review ->
-        val prompt=review.kind==PocketLiveReview.Kind.PROMPT
-        val question=review.kind==PocketLiveReview.Kind.QUESTION
-        var text by remember(review) {mutableStateOf(review.draft)}
-        val content=text.trim()
-        val valid=when {
-            prompt -> LiveAgentHerdr.validPrompt(content)
-            review.readbackProfile!=null -> LiveReadback.plan(review.readbackProfile,content)!=null
-            else -> LiveAgentHerdr.validShare(content)
+        val submit={
+            if(activity!=null && activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                LiveVoiceProtocol.validTicket(ticket.trim())) {
+                val submitted=ticket.trim()
+                ticket=""
+                voice.submitTicket(activity,submitted)
+            }
         }
-        val dismiss={voice.resolveReview(review,null)}
-        PocketDialog(onDismissRequest=dismiss,title={Text(if(prompt) "Send to this agent?" else if(question) "Read the agent’s question aloud?" else "Share agent result?")},
-            text={
-                Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                    Text(if(prompt) "Review and edit the draft before Pocket submits it to the agent."
-                        else if(question) "This only reads the question aloud. Answer or approve it in the terminal."
-                        else if(review.draft.isBlank()) "Herdr reported completion, but Pocket could not isolate a new reply. You can type a short summary or skip sharing."
-                        else "Review this draft and remove anything private before sharing it with Live Voice.")
-                    review.evidence?.let { if(!question) Text("Seen in terminal: $it") }
-                    OutlinedTextField(value=text,onValueChange={next ->
-                        if(review.readbackProfile!=null) text=next
-                        else text=next.take(4000)
-                    },
-                        label={Text(if(prompt) "Agent prompt" else "Text to share")},
-                        minLines=2,maxLines=5,modifier=Modifier.fillMaxWidth())
-                    when(review.readbackProfile) {
-                        LiveVoiceProfile.FOSS_LIVE -> {
-                            Text("FOSS-Live can read up to 16,000 UTF-8 bytes per result, including separators. It removes formatting and fenced code before speech.")
-                            if(!valid) Text("Choose a shorter excerpt. Pocket has not cut or sent this reply.")
-                        }
-                        LiveVoiceProfile.GPT_LIVE, LiveVoiceProfile.RELAY_TICKET ->
-                            Text("GPT-Live accepts up to 500 tokens per event and may paraphrase. Shorten the text if the endpoint rejects it.")
-                        null -> if(!prompt && content.toByteArray(Charsets.UTF_8).size>350) Text("Shorten the excerpt before sharing.")
-                    }
-                    if(prompt && content.isNotEmpty() && !valid) Text("Use one line without terminal control keys.")
-                }
-            },
-            confirmButton={TextButton(enabled=valid,onClick={voice.resolveReview(review,content)}) {
-                Text(if(prompt) "Send to agent" else "Share with GPT-Live")
-            }},
-            dismissButton={TextButton(onClick=dismiss){Text("Skip")}})
+        PocketDialog(onDismissRequest=voice::cancelTicket,title={Text("Enter relay ticket")},
+            text={OutlinedTextField(value=ticket,onValueChange={ticket=it.take(160)},
+                label={Text("One-time relay ticket")},singleLine=true,
+                keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password,imeAction=ImeAction.Done),
+                keyboardActions=KeyboardActions(onDone={submit()}),
+                visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())},
+            confirmButton={TextButton(onClick=submit,
+                enabled=activity!=null && LiveVoiceProtocol.validTicket(ticket.trim())) {Text("Connect")}},
+            dismissButton={TextButton(onClick=voice::cancelTicket){Text("Cancel")}})
     }
     voice.notice?.let { notice ->
         val context=LocalContext.current
