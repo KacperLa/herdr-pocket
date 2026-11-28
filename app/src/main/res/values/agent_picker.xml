@@ -12,6 +12,7 @@
     <string name="agent_roster_agents">Agents</string>
     <string name="agent_roster_terminals">Terminals</string>
     <string name="agent_roster_new_terminal">New terminal</string>
+    <string name="agent_roster_new_terminal_in">New terminal in %1$s</string>
     <string name="agent_roster_spaces">Spaces</string>
     <string name="agent_roster_agent_list">Agent list</string>
     <string name="agent_roster_workspace_list">Terminals grouped by workspace</string>

@@ -373,6 +373,12 @@ internal object TuiAgents {
 internal fun canCreateFromAgentRoster(backend:AgentBackend?,tuiSupportsCreation:Boolean):Boolean =
     backend==AgentBackend.CORE || backend==AgentBackend.TUI && tuiSupportsCreation
 
+/** Workspace headers use the verified Herdr ID, never the display label or unassigned group. */
+internal fun rosterWorkspaceTerminalDestination(
+    workspaceId:String,backend:AgentBackend?,tuiSupportsCreation:Boolean,choices:List<TuiWorkspaceChoice>,
+):TuiWorkspaceChoice? = if(workspaceId.isBlank() || backend!=AgentBackend.TUI || !tuiSupportsCreation) null
+    else choices.singleOrNull {it.id==workspaceId}
+
 internal fun agentRosterCreationBackend(
     rosterVisible:Boolean,transportConnected:Boolean,coldRoster:Boolean,
     listedBackend:AgentBackend?,terminalBackend:AgentBackend?,

@@ -29,4 +29,21 @@ class AgentRosterCreationTest {
         assertEquals(AgentBackend.CORE,backend)
         assertTrue(canCreateFromAgentRoster(backend,false))
     }
+    @Test fun workspaceTerminalTargetsTheIdEvenWhenTitlesMatch() {
+        val left=TuiWorkspaceChoice("w1","Project")
+        val right=TuiWorkspaceChoice("w2","Project")
+        val choices=listOf(left,right)
+        assertEquals(left,rosterWorkspaceTerminalDestination("w1",AgentBackend.TUI,true,choices))
+        assertEquals(right,rosterWorkspaceTerminalDestination("w2",AgentBackend.TUI,true,choices))
+        assertNull(rosterWorkspaceTerminalDestination("Project",AgentBackend.TUI,true,choices))
+        assertNull(rosterWorkspaceTerminalDestination("",AgentBackend.TUI,true,choices))
+        assertNull(rosterWorkspaceTerminalDestination("w2",AgentBackend.TUI,true,listOf(left)))
+    }
+
+    @Test fun workspaceShortcutNeedsAVerifiedHerdrCreationRoute() {
+        val choices=listOf(TuiWorkspaceChoice("w1","Project"))
+        assertNull(rosterWorkspaceTerminalDestination("w1",null,true,choices))
+        assertNull(rosterWorkspaceTerminalDestination("w1",AgentBackend.CORE,true,choices))
+        assertNull(rosterWorkspaceTerminalDestination("w1",AgentBackend.TUI,false,choices))
+    }
 }

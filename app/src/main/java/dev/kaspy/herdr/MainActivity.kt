@@ -1274,6 +1274,20 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         return RosterCreationRoute(backend,if(useColdRoster) listedTuiSession else resume?.tuiSession)
     }
     val canCreateAgent get() = canCreateFromAgentRoster(rosterCreationRoute()?.backend,tuiCanCreate)
+    internal fun workspaceTerminalDestination(workspaceId:String):TuiWorkspaceChoice? =
+        rosterWorkspaceTerminalDestination(workspaceId,rosterCreationRoute()?.backend,
+            tuiCanCreate && tuiRosterFresh,createWorkspaceChoices)
+
+    internal fun createTerminalInWorkspace(workspaceId:String) {
+        if(switchBusy || checkingLucid || renamingAgent!=null) return
+        val destination=workspaceTerminalDestination(workspaceId)
+        if(destination==null) {
+            switchMessage="That workspace is no longer available. Refresh the list and choose again."
+            return
+        }
+        createPlainTerminal(destination)
+    }
+
     val switchingTuiAgents get() = (resume?.backend ?: listedBackend.takeIf {showSessionPicker})==AgentBackend.TUI
 
     private fun updateRosterCreation(backend:AgentBackend,snapshot:String) {
@@ -3939,8 +3953,23 @@ internal val pinnedStripArrangement = Arrangement.spacedBy(8.dp, Alignment.Cente
                         for(workspace in workspaces) {
                             item(key="workspace:${workspace.id}") {
                                 Column(Modifier.fillMaxWidth().padding(horizontal=4.dp,vertical=4.dp)) {
-                                    Text(workspace.label,style=MaterialTheme.typography.titleLarge,
+                                    val destination=m.workspaceTerminalDestination(workspace.id)
+                                    if(destination==null) Text(workspace.label,style=MaterialTheme.typography.titleLarge,
                                         modifier=Modifier.semantics {heading()})
+                                    else Row(verticalAlignment=Alignment.CenterVertically) {
+                                        Text(workspace.label,style=MaterialTheme.typography.titleLarge,
+                                            maxLines=2,overflow=TextOverflow.Ellipsis,
+                                            modifier=Modifier.weight(1f,fill=false).semantics {heading()})
+                                        val label=stringResource(R.string.agent_roster_new_terminal_in,workspace.label)
+                                        val enabled=!m.switchBusy && !m.checkingLucid && m.renamingAgent==null
+                                        androidx.compose.material3.IconButton(
+                                            onClick={m.createTerminalInWorkspace(workspace.id)},
+                                            enabled=enabled,
+                                            modifier=Modifier.size(48.dp).semantics {contentDescription=label},
+                                        ) {
+                                            RosterPlusGlyph(if(enabled) PocketInk else PocketDisabledInk,18.dp)
+                                        }
+                                    }
                                     workspace.rows.firstNotNullOfOrNull {it.rosterPlacement?.workspaceBranch}?.let { branch ->
                                         Text(branch,style=MaterialTheme.typography.bodyMedium,color=theme.onSurfaceVariant)
                                     }
@@ -3985,13 +4014,7 @@ internal val pinnedStripArrangement = Arrangement.spacedBy(8.dp, Alignment.Cente
                         onClick={if(m.switchingTuiAgents) showCreateOptions=true else m.createPlainTerminal()},
                         enabled=!m.switchBusy && !m.checkingLucid,
                     ) { ink ->
-                        Canvas(Modifier.size(24.dp)) {
-                            val center=size.width/2
-                            val edge=size.width*.22f
-                            val stroke=PocketGlyphStroke.toPx()
-                            drawLine(ink,Offset(edge,center),Offset(size.width-edge,center),stroke,StrokeCap.Round)
-                            drawLine(ink,Offset(center,edge),Offset(center,size.height-edge),stroke,StrokeCap.Round)
-                        }
+                        RosterPlusGlyph(ink,24.dp)
                     }
                     PocketMenu(expanded=showCreateOptions,onDismissRequest={showCreateOptions=false}) {
                         DropdownMenuItem(
@@ -4046,6 +4069,16 @@ internal val pinnedStripArrangement = Arrangement.spacedBy(8.dp, Alignment.Cente
                 .onSizeChanged {searchFooterPx=it.height}
                 .padding(horizontal=12.dp,vertical=8.dp),
         )
+    }
+}
+
+@Composable private fun RosterPlusGlyph(ink:Color,diameter:androidx.compose.ui.unit.Dp) {
+    Canvas(Modifier.size(diameter)) {
+        val center=size.width/2
+        val edge=size.width*.22f
+        val stroke=PocketGlyphStroke.toPx()
+        drawLine(ink,Offset(edge,center),Offset(size.width-edge,center),stroke,StrokeCap.Round)
+        drawLine(ink,Offset(center,edge),Offset(center,size.height-edge),stroke,StrokeCap.Round)
     }
 }
 
