@@ -383,6 +383,11 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
         AlertDialog(onDismissRequest={ask=null},title={Text("Review tool approval")},
             text={Column(Modifier.heightIn(max=280.dp).fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                 Text(lucidSafeDisplay(permission.optString("title"),500))
+                val detail=lucidSafeDisplay(permission.optString("detail"),1000)
+                if(detail.isNotBlank()) {
+                    SelectionContainer {Text(detail,style=MaterialTheme.typography.bodySmall)}
+                    HorizontalDivider()
+                }
                 permission.events("options").take(8).forEach { option ->
                     val permit=option.optString("kind")=="allow_once"
                     TextButton(enabled=ready && id in permissions && pendingDecision==null,onClick={
