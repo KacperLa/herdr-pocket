@@ -1220,7 +1220,6 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     private var switchingNewTerminal=false
     internal var renamingAgent by mutableStateOf<CoreSession?>(null)
         private set
-    private var tuiCanCreate by mutableStateOf(false)
     private var tuiRosterFresh=false
     internal var createWorkspaceChoices by mutableStateOf<List<TuiWorkspaceChoice>>(emptyList())
         private set
@@ -1273,10 +1272,10 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         ) ?: return null
         return RosterCreationRoute(backend,if(useColdRoster) listedTuiSession else resume?.tuiSession)
     }
-    val canCreateAgent get() = canCreateFromAgentRoster(rosterCreationRoute()?.backend,tuiCanCreate)
+    val canCreateAgent get() = rosterCreationRoute()!=null
     internal fun workspaceTerminalDestination(workspaceId:String):TuiWorkspaceChoice? =
         rosterWorkspaceTerminalDestination(workspaceId,rosterCreationRoute()?.backend,
-            tuiCanCreate && tuiRosterFresh,createWorkspaceChoices)
+            createWorkspaceChoices)
 
     internal fun createTerminalInWorkspace(workspaceId:String) {
         if(switchBusy || checkingLucid || renamingAgent!=null) return
@@ -1292,8 +1291,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
 
     private fun updateRosterCreation(backend:AgentBackend,snapshot:String) {
         tuiRosterFresh=backend==AgentBackend.TUI
-        tuiCanCreate=tuiRosterFresh && TuiMutations.canCreateFromRoster(snapshot)
-        createWorkspaceChoices=if(tuiCanCreate) TuiMutations.workspaceChoices(snapshot) else emptyList()
+        createWorkspaceChoices=if(tuiRosterFresh) TuiMutations.workspaceChoices(snapshot) else emptyList()
     }
 
     internal var agentMenuOpen by mutableStateOf(false)
@@ -1459,7 +1457,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     private var filesRoute: FilesRoute? = null
     private var filesLookup: Long? = null
     private var filesRequest: SshSession.FileRequest? = null
-    private var filesRoot: AgentFilesRoot? = null
+    private var filesRoot: String? = null
     private var filesFolder = emptyList<String>()
     private var filesLastRead = FilesRead(emptyList())
     private var downloadableFile: FilesRead? = null
@@ -1570,7 +1568,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         downloadableFile = null
         filesUi = filesUi?.copy(loading = true, error = null, preview = null, image = null,
             unrenderableName = null, downloadMessage = null)
-        filesRequest = ssh.readFiles(route.pty, root.path, target.parts, target.preview, canonical) { request, result ->
+        filesRequest = ssh.readFiles(route.pty, root, target.parts, target.preview, canonical) { request, result ->
             val image=(result as? SftpRead.Image)?.let {decodeAgentFileImage(it.bytes)}
             main.post {
                 if (!currentFilesRoute(route) || filesRequest !== request) return@post
@@ -1579,12 +1577,11 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                 filesUi = when (result) {
                     is SftpRead.Failure -> ui.copy(loading = false, error = result.message)
                     is SftpRead.Folder -> {
-                        filesRoot = root.copy(path = result.root)
+                        filesRoot = result.root
                         filesFolder = target.parts
                         ui.copy(folder = result.path, entries = result.entries.map {
                             AgentFileEntry(it.name, it.directory, it.directory || it.regular, it.identity)
-                        }, loading = false, canGoBack = target.parts.isNotEmpty(),
-                            workspaceFallback = root.workspaceFallback)
+                        }, loading = false, canGoBack = target.parts.isNotEmpty())
                     }
                     is SftpRead.Preview -> {
                         downloadableFile = target
@@ -1617,7 +1614,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
 
     private fun currentDownload(download:FileDownload):Boolean =
         activeDownload===download && download.gate.canWrite && currentFilesRoute(download.route) &&
-            filesRoot?.path==download.root && downloadableFile===download.file
+            filesRoot==download.root && downloadableFile===download.file
 
     internal fun prepareFileSave():Intent? {
         val route=filesRoute ?: return null
@@ -1628,7 +1625,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         if(downloadPicker!=null || activeDownload!=null || !currentFilesRoute(route) ||
             filesLastRead!==selection || !selection.preview ||
             name!=(ui.preview?.name ?: ui.image?.name ?: ui.unrenderableName)) return null
-        val download=FileDownload(route,root.path,selection)
+        val download=FileDownload(route,root,selection)
         activeDownload=download
         downloadPicker=download
         filesUi=filesUi?.copy(downloading=true,downloadMessage=null)
@@ -1755,7 +1752,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
 
     private fun currentUpload(upload:FileUpload):Boolean =
         activeUpload===upload && currentFilesRoute(upload.route) &&
-            upload.anchor.matches(filesRoot?.path,filesFolder,filesUi?.folder)
+            upload.anchor.matches(filesRoot,filesFolder,filesUi?.folder)
 
     private fun prepareFileUpload():Boolean {
         val route=filesRoute ?: return false
@@ -1764,7 +1761,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         val folder=ui.folder ?: return false
         if(uploadPicker!=null || activeUpload!=null || activeDownload!=null || !currentFilesRoute(route) ||
             filesRequest!=null || ui.loading || ui.deleting || pendingFilesDelete!=null || pendingFilesMkdir!=null || ui.error!=null || downloadableFile!=null) return false
-        val upload=FileUpload(route,FilesUploadAnchor(root.path,filesFolder.toList(),folder))
+        val upload=FileUpload(route,FilesUploadAnchor(root,filesFolder.toList(),folder))
         activeUpload=upload
         uploadPicker=upload
         filesUi=ui.copy(uploading=true,uploadMessage=null,deleteMessage=null,folderMessage=null)
@@ -1878,7 +1875,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             ui.deleting || pendingFilesDelete!=null || pendingFilesMkdir!=null || downloadableFile!=null ||
             entry !in ui.entries || !entry.canOpen) return
         val prompt=AgentFileDeletePrompt(entry.name,folder,entry.isDirectory)
-        pendingFilesDelete=FilesDelete(route,FilesUploadAnchor(root.path,filesFolder.toList(),folder),entry,prompt)
+        pendingFilesDelete=FilesDelete(route,FilesUploadAnchor(root,filesFolder.toList(),folder),entry,prompt)
         filesUi=ui.copy(deletePrompt=prompt,deleteMessage=null,folderMessage=null,uploadMessage=null)
     }
 
@@ -1892,7 +1889,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         val target=pendingFilesDelete ?: return
         val ui=filesUi ?: return
         if(target.prompt!==prompt || filesDeleteRequest!=null) return
-        if(!currentFilesRoute(target.route) || !target.anchor.matches(filesRoot?.path,filesFolder,ui.folder) ||
+        if(!currentFilesRoute(target.route) || !target.anchor.matches(filesRoot,filesFolder,ui.folder) ||
             ui.loading || ui.error!=null || downloadableFile!=null || target.entry !in ui.entries) {
             cancelFilesDelete(prompt)
             return
@@ -1903,7 +1900,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             main.post {
                 if(filesDeleteRequest!==request || pendingFilesDelete!==target ||
                     !currentFilesRoute(target.route) ||
-                    !target.anchor.matches(filesRoot?.path,filesFolder,filesUi?.folder)) return@post
+                    !target.anchor.matches(filesRoot,filesFolder,filesUi?.folder)) return@post
                 filesDeleteRequest=null
                 pendingFilesDelete=null
                 when(result) {
@@ -1929,7 +1926,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         if(!currentFilesRoute(route) || ui.loading || ui.error!=null || ui.uploading || ui.downloading ||
             ui.deleting || pendingFilesDelete!=null || pendingFilesMkdir!=null || downloadableFile!=null) return
         val prompt=AgentNewFolderPrompt(folder)
-        pendingFilesMkdir=FilesMkdir(route,FilesUploadAnchor(root.path,filesFolder.toList(),folder),prompt)
+        pendingFilesMkdir=FilesMkdir(route,FilesUploadAnchor(root,filesFolder.toList(),folder),prompt)
         filesUi=ui.copy(newFolderPrompt=prompt,folderMessage=null,deleteMessage=null,uploadMessage=null)
     }
 
@@ -1943,7 +1940,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         val target=pendingFilesMkdir ?: return
         val ui=filesUi ?: return
         if(target.prompt!==prompt || filesMkdirRequest!=null || !AgentFiles.newFolderName(name)) return
-        if(!currentFilesRoute(target.route) || !target.anchor.matches(filesRoot?.path,filesFolder,ui.folder) ||
+        if(!currentFilesRoute(target.route) || !target.anchor.matches(filesRoot,filesFolder,ui.folder) ||
             ui.loading || ui.error!=null || downloadableFile!=null) {
             cancelNewFilesFolder(prompt)
             return
@@ -1953,7 +1950,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             main.post {
                 if(filesMkdirRequest!==request || pendingFilesMkdir!==target ||
                     !currentFilesRoute(target.route) ||
-                    !target.anchor.matches(filesRoot?.path,filesFolder,filesUi?.folder)) return@post
+                    !target.anchor.matches(filesRoot,filesFolder,filesUi?.folder)) return@post
                 filesMkdirRequest=null
                 pendingFilesMkdir=null
                 when(result) {
@@ -2053,7 +2050,6 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         switchCandidate=null
         if(target.backend==AgentBackend.TUI) {
             tuiRosterFresh=false
-            tuiCanCreate=false
             createWorkspaceChoices=emptyList()
         }
         val id=ssh.listOnTransport(target.backend.listCommand(target.tuiSession))
@@ -2144,8 +2140,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     private fun attachFromColdRoster(session:CoreSession,newlyCreated:Boolean=false) {
         val lease=coldRosterLease() ?: return
         val command=listedBackend.attachCommand(session.address,listedTuiSession)
-        val operation=ssh.switchPty(listedBackend.switchCommand(session.address,listedTuiSession),
-            cols,rows,tui=listedBackend==AgentBackend.TUI)
+        val operation=ssh.switchPty(command,cols,rows,tui=listedBackend==AgentBackend.TUI)
         if(operation==null) {
             switchMessage=if(newlyCreated) "The shell was created but did not open. Refresh to find it."
                 else "The SSH connection is not ready. Refresh and try again."
@@ -2175,7 +2170,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         switchCandidate=session
         switchingNewTerminal=newlyCreated
         switchMessage="Opening ${session.name}…"
-        switchOperation=ssh.switchPty(target.backend.switchCommand(session.address,target.tuiSession),
+        switchOperation=ssh.switchPty(target.backend.attachCommand(session.address,target.tuiSession),
             cols,rows,tui=target.backend==AgentBackend.TUI)
         if(switchOperation==null) {
             switchCandidate=null
@@ -2189,8 +2184,8 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         if(switchBusy || checkingLucid || renamingAgent!=null) return
         val target=rosterCreationRoute() ?: return
         if(target.backend==AgentBackend.TUI) {
-            if(!tuiCanCreate || !tuiRosterFresh) {
-                switchMessage="Creating a shell from Pocket needs Herdr 0.7.5–0.9.x and a refreshed session list."
+            if(!tuiRosterFresh) {
+                switchMessage="Refresh the session list before creating a shell from Pocket."
                 return
             }
             if(workspace!=null && workspace !in createWorkspaceChoices) {
@@ -2308,8 +2303,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                     beginTuiWork(TuiRosterWork.VerifyNewPane(fresh),
                         TuiMutations.inspectPane(fresh,session),"Checking the new shell…",
                         "The shell was created but did not open. Refresh to find it.")
-                } else switchMessage=if(event.exitStatus==78) "This Herdr CLI does not support creating a shell from Pocket."
-                    else "Could not confirm the new shell. Check Herdr before trying again."
+                } else switchMessage="Could not confirm the new shell. Check Herdr before trying again."
             }
             is TuiRosterWork.VerifyNewPane -> if(ok && TuiMutations.confirmsPane(text,work.location)) {
                 val shell=TuiAgents.plainTerminal(work.location)
@@ -2376,7 +2370,6 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         coreShellCreate=null
         switchingNewTerminal=false
         renamingAgent=null
-        tuiCanCreate=false
         tuiRosterFresh=false
         createWorkspaceChoices=emptyList()
         tuiWork=null

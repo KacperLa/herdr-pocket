@@ -248,3 +248,23 @@ For a handset smoke test, open an ordinary terminal and verify dictation is
 still in the dock and the waveform call control is absent. Open a discovered
 Lucid chat and start a call from the composer. Confirm that its requested turn
 can be read back and that required tool approvals are still handled in chat.
+
+### Beta 34: Herdr TUI version floor
+
+Pocket now supports Herdr TUI 0.9.5 or later and a current `hc`. The attach and
+shell-creation version probes, the pre-0.9 Files root fallback and its banner,
+and the Core agent name allowlist are gone. A Core terminal counts as an agent
+only when it reports a status word, so an agent that never reports appears as a
+plain terminal.
+
+Attach readiness no longer matches 0.9.5's prologue byte for byte. It waits for a
+synchronized-output block that opens, clears the screen and completes; the cursor
+hide and OSC-8 reset may sit anywhere around that clear, as they did from 0.8.2
+through current `master`. Every attach starts a fresh frame encoder, so the first
+frame still clears even when the pane content is unchanged.
+
+JVM unit tests and the loopback SSH fixture passed, including the attach and
+creation argv, the Files root fallback, and Core classification for known and
+unknown program names. Not tested on a device or a real host: direct attach and
+shell creation against 0.9.5+ (the removed version gate used to fail closed),
+and how a real Core host reports agents that never send a status.

@@ -58,27 +58,10 @@ internal object TuiMutations {
     }
 
     private val slug=Regex("[a-z][a-z0-9_-]{0,31}")
-    private val version=Regex("0\\.([0-9]{1,2})\\.([0-9]{1,2})(?:[-+][A-Za-z0-9.-]+)?")
-    private val startVersionCheck="""
-        pocket_version=${'$'}("${'$'}herdr_bin" --version 2>/dev/null) || exit 78
-        case "${'$'}{pocket_version%%[-+]*}" in
-            'herdr 0.7.'[5-9]|'herdr 0.7.'[1-9][0-9]|'herdr 0.'[89].[0-9]|'herdr 0.'[89].[1-9][0-9]) ;;
-            *) printf '%s\n' 'HERDR_POCKET_AGENT_START_UNSUPPORTED' >&2; exit 78 ;;
-        esac
-    """.trimIndent()
 
     fun canStart(name:String)=slug.matches(name)
     fun canRename(label:String)=label.length in 1..100 && label==label.trim() &&
         !label.startsWith('-') && label.none(Char::isISOControl)
-
-    fun canCreateFromRoster(json:String):Boolean = runCatching {
-        val snapshot=result(json,"session_snapshot")?.optJSONObject("snapshot")
-        val tag=snapshot?.opt("version") as? String ?: return false
-        val match=version.matchEntire(tag) ?: return false
-        val minor=match.groupValues[1].toInt()
-        val patch=match.groupValues[2].toInt()
-        minor in 8..9 || minor==7 && patch>=5
-    }.getOrDefault(false)
 
     fun inspectPane(location:TuiLocation,session:String?) =
         TuiAgents.resolve("pane get "+quotedId(location.paneId),session)
@@ -131,14 +114,14 @@ internal object TuiMutations {
     fun createTab(workspaceId:String,name:String,session:String?):String {
         require(canStart(name))
         return TuiAgents.resolve("tab create --workspace "+quotedId(workspaceId)+
-            " --label "+TuiAgents.quote(name)+" --no-focus",session,startVersionCheck)
+            " --label "+TuiAgents.quote(name)+" --no-focus",session)
     }
 
     fun createShellWorkspace(session:String?):String =
-        TuiAgents.resolve("workspace create --no-focus",session,startVersionCheck)
+        TuiAgents.resolve("workspace create --no-focus",session)
 
     fun createShellTab(workspaceId:String,session:String?):String =
-        TuiAgents.resolve("tab create --workspace "+quotedId(workspaceId)+" --no-focus",session,startVersionCheck)
+        TuiAgents.resolve("tab create --workspace "+quotedId(workspaceId)+" --no-focus",session)
 
     fun workspaceChoices(json:String):List<TuiWorkspaceChoice> = runCatching {
         val rows=result(json,"session_snapshot")?.optJSONObject("snapshot")?.optJSONArray("workspaces")
