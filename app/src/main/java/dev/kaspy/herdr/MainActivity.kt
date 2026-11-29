@@ -170,7 +170,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
-    internal val canManageHosts get()=!busy || status=="Connected · SSH PTY"
+    internal val canManageHosts get()=hostsManageable(busy,status)
     internal val connectionIsOpen get()=displayedPty!=null || hasRosterConnection
     private fun resetForHostSwitch() {
         disconnect()
@@ -309,7 +309,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         displayedPty=null
         activeCoreAddress=null
         showSessionPicker=true
-        status="SSH connection lost · reconnecting…"
+        status=ConnectionStatus.Idle.copy(message="SSH connection lost · reconnecting…")
         connect(list=true,pinnedOnly=true,backend=AgentBackend.TUI,tuiSessionName=exited.session,keepColdRoster=true)
     }
 
@@ -523,12 +523,12 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         if(selectedHostId==null || busy || connectionIsOpen) return false
         val endpoint=selectedEndpoint
         if(endpoint==null || user.isBlank() || user.any(Char::isISOControl)) {
-            status="Enter a valid SSH host, port, and username."
+            status=ConnectionStatus.Idle.copy(message="Enter a valid SSH host, port, and username.")
             return false
         }
         val namedSession=tuiSession.trim().ifBlank {null}
         if(namedSession!=null && TuiAgents.parseSession(namedSession)!=namedSession) {
-            status="Enter a valid Herdr TUI session name or leave it blank."
+            status=ConnectionStatus.Idle.copy(message="Enter a valid Herdr TUI session name or leave it blank.")
             return false
         }
         val sameStartup=hostPrefs.getString("startup_host",null)==endpoint.host &&
@@ -541,7 +541,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                 if(!sameStartup) putBoolean("startup_manually_disconnected",true)
             }.commit()
         if(ok) profileRevision++
-        status=if(ok) "SSH connection saved." else "Could not save this connection."
+        status=ConnectionStatus.Idle.copy(message=if(ok) "SSH connection saved." else "Could not save this connection.")
         return ok
     }
 
@@ -783,10 +783,10 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         val allowed=if(foreground) trustedReconnectProfile(profile,granted && !unverifiedReplacement,pin)
             else startupGate.claim(profile,granted && !unverifiedReplacement,pin)
         if(allowed==null) {
-            if(status=="Disconnected" && endpoint!=null && profile.user.isNotBlank()) {
-                if(!granted) status="Select your SSH key to reconnect."
-                else if(unverifiedReplacement) status="Connect once with the newly selected SSH key."
-                else if(pin==null || !isSshSha256Pin(pin)) status="Connect manually to verify this SSH host."
+            if(status.isDisconnected && endpoint!=null && profile.user.isNotBlank()) {
+                if(!granted) status=ConnectionStatus.Idle.copy(message="Select your SSH key to reconnect.")
+                else if(unverifiedReplacement) status=ConnectionStatus.Idle.copy(message="Connect once with the newly selected SSH key.")
+                else if(pin==null || !isSshSha256Pin(pin)) status=ConnectionStatus.Idle.copy(message="Connect manually to verify this SSH host.")
             }
             return
         }
@@ -802,7 +802,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                 reconnectTarget=retry
                 reconnectOffered=retry!=null
                 terminalVisible=false
-                status="Automatic reconnect timed out."
+                status=ConnectionStatus.Idle.copy(message="Automatic reconnect timed out.")
             }
         }
         val backend=AgentBackend.entries.firstOrNull {
@@ -841,7 +841,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             // Channel-open alone is not success: allow immediate command failures to clear this target.
             delay(1200)
-            if(busy && generation==startedGeneration && resume===target && sshCurrent(token) && status=="Connected · SSH PTY") {
+            if(busy && generation==startedGeneration && resume===target && sshCurrent(token) && status.state==ConnectionState.TERMINAL) {
                 saveRecentSession(target,candidate.first,candidate.second)
                 if(finishStartup()) {
                     initialTerminalOpening=null
@@ -893,7 +893,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                 preferred!=null -> "The previous agent is not available. Choose a live ${backend.label} session."
                 else -> ""
             }
-            status=if(ssh.hasIdleTransport()) "Connected · SSH" else "Choose a live ${backend.label} session."
+            status=if(ssh.hasIdleTransport()) ConnectionStatus.Roster else ConnectionStatus.Idle.copy(message="Choose a live ${backend.label} session.")
             val lease=pendingRosterWatchLease
             pendingRosterWatchLease=null
             if(lease!=null) {
@@ -911,10 +911,10 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     private var listing=false
     private var coldRosterOperation:Long?=null
     private var coldAttach=false
-    internal val hasRosterConnection get()=showSessionPicker && status=="Connected · SSH"
+    internal val hasRosterConnection get()=rosterReachable(showSessionPicker,status)
     private val listBytes=ByteArrayOutputStream()
     private val listErrors=ByteArrayOutputStream()
-    var status by mutableStateOf("Disconnected")
+    internal var status by mutableStateOf(ConnectionStatus.Idle)
     var busy by mutableStateOf(false)
     var terminalVisible by mutableStateOf(false)
     var demo by mutableStateOf(false)
@@ -932,7 +932,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         offeredTrust=null;offeredRequest=null;observedPin=null;hostKeyMismatch=false
         if(probeContext!=null) {
             generation++;ssh.disconnect();busy=false;listing=false;probeContext=null
-            status="Host check canceled."
+            status=ConnectionStatus.Idle.copy(message="Host check canceled.")
         }
     }
     internal fun rejectHost(offer:HostTrustOffer) {
@@ -940,23 +940,23 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         val replacing=offer.previousPin!=null
         invalidateOffer();passphrase="";saveTypedPassphrase=false
         hostKeyMismatch=replacing
-        status=if(replacing) "Saved host fingerprint unchanged. No authentication was sent."
-            else "Host not trusted. No authentication was sent."
+        status=ConnectionStatus.Idle.copy(message=if(replacing) "Saved host fingerprint unchanged. No authentication was sent."
+            else "Host not trusted. No authentication was sent.")
     }
     internal fun trustOfferedHost(offer:HostTrustOffer) {
         if(offeredTrust!==offer) return
         val request=offeredRequest
         if(!hostTrust.accept(offer,selectedEndpoint,generation)) {
-            invalidateOffer();status="Host not saved. Check its fingerprint again.";return
+            invalidateOffer();status=ConnectionStatus.Idle.copy(message="Host not saved. Check its fingerprint again.");return
         }
         pinRevision++
         invalidateOffer()
         if(offer.previousPin!=null) {
             passphrase="";saveTypedPassphrase=false
-            status="SSH host fingerprint replaced. Connect again when ready."
+            status=ConnectionStatus.Idle.copy(message="SSH host fingerprint replaced. Connect again when ready.")
             return
         }
-        status="Host fingerprint saved on first use."
+        status=ConnectionStatus.Idle.copy(message="Host fingerprint saved on first use.")
         if(request!=null) connect(list=request.list, autoSelect=request.autoPick,backend=request.backend,tuiSessionName=request.tuiSession)
     }
     var terminalFontSp by mutableFloatStateOf(prefs.getFloat("terminal_font_sp",18f).let { TerminalFont.resize(it,1f) })
@@ -978,7 +978,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
     fun speechTerminalIdentity():Any? =
         displayedPty?.takeIf {sshNavigation==SshNavigation.Session && !retainedTerminal && !demo && busy && terminalVisible && !showAgentSwitcher &&
-            status=="Connected · SSH PTY" && ssh.terminalIdentity()===it}
+            status.state==ConnectionState.TERMINAL && ssh.terminalIdentity()===it}
     internal val liveVoice by lazy {
         PocketLiveVoice(getApplication<Application>(),prefs,viewModelScope) {
             lucidRoute?.takeIf {currentLucid(it) && !agentMenuOpen && filesUi==null && lucidVoiceLink.available}
@@ -1257,7 +1257,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         if(switchOperation!=null && switchCandidate!=null) dismissAgentSwitcher()
         else disconnect()
     }
-    val canSwitchAgents get() = activeCoreAddress!=null && busy && status=="Connected · SSH PTY"
+    val canSwitchAgents get() = agentsSwitchable(activeCoreAddress,busy,status)
 
     private data class RosterCreationRoute(val backend:AgentBackend,val session:String?)
     private fun rosterCreationRoute():RosterCreationRoute? {
@@ -2129,7 +2129,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         if(finishStartup() || !showSessionPicker || switchSessions.isEmpty()) {
             reconnectOffered=reconnectTarget!=null
             cancelPicker()
-            status=message
+            status=ConnectionStatus.Idle.copy(message=message)
         } else {
             switchMessage=message
         }
@@ -2340,7 +2340,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                 listing=false
                 reconnectTarget=null
                 reconnectOffered=false
-                status="Disconnected"
+                status=ConnectionStatus.Idle
             }
             cancelPicker()
             return
@@ -2396,7 +2396,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             clearRosterWatchLease()
             busy=true
             terminalVisible=true
-            status="Connected · SSH PTY"
+            status=ConnectionStatus.Terminal
         }
         target.command=target.backend.attachCommand(selected.address,target.tuiSession)
         target.address=selected.address
@@ -2447,7 +2447,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         reconnectOffered=false
         busy=false
         listing=false
-        status="Connected · SSH"
+        status=ConnectionStatus.Roster
         if(!listColdRoster()) failColdRoster("The terminal closed. Could not refresh the session list.")
     }
 
@@ -2458,7 +2458,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         if(finishStartup()) {
             busy=false;terminalVisible=false;clearResume()
             reconnectOffered=true
-            status="Automatic reconnect lost its connection."
+            status=ConnectionStatus.Idle.copy(message="Automatic reconnect lost its connection.")
             return
         }
         terminalMouse.reset()
@@ -2470,19 +2470,19 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         if(keyRemembered && (uri==null || !runCatching {hasReadGrant(uri)}.getOrDefault(false))) {
             busy=false;clearResume();forgetKey()
             credentialNotice="Key access expired. Select the file again."
-            status="Connection lost. Key access expired."
+            status=ConnectionStatus.Idle.copy(message="Connection lost. Key access expired.")
             return
         }
-        if(target==null || target.retries>=3) {busy=false;clearResume();reconnectOffered=true;status="Connection lost.";return}
+        if(target==null || target.retries>=3) {busy=false;clearResume();reconnectOffered=true;status=ConnectionStatus.Idle.copy(message="Connection lost.");return}
         target.retries++
         val request=generation
         busy=true
-        status="Connection lost · reattaching ${target.retries}/3…"
+        status=ConnectionStatus.Idle.copy(message="Connection lost · reattaching ${target.retries}/3…")
         viewModelScope.launch {
             delay(1000L shl (target.retries-1))
             if(request!=generation || resume!==target) return@launch
             try {listErrors.reset();checkNotNull(ssh.connect(target.config,target.key,target.passphrase,target.command,cols,rows,keepTransportOnPtyClose=true))}
-            catch(e:Exception) {busy=false;clearResume();reconnectOffered=true;status="Reattach stopped. Check connection details."}
+            catch(e:Exception) {busy=false;clearResume();reconnectOffered=true;status=ConnectionStatus.Idle.copy(message="Reattach stopped. Check connection details.")}
         }
     }
     private val main=Handler(Looper.getMainLooper())
@@ -2507,8 +2507,8 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                     onAuthenticated()
                     busy=true
                     status=if(listing) {
-                        if(startupInFlight) "Reconnecting · looking for your agent…" else "Loading ${listedBackend.label} sessions…"
-                    } else "Connected · SSH PTY"
+                        ConnectionStatus.Idle.copy(message=if(startupInFlight) "Reconnecting · looking for your agent…" else "Loading ${listedBackend.label} sessions…")
+                    } else ConnectionStatus.Terminal
                     if(!listing) {
                         displayedPty=ssh.terminalIdentity()
                         if(retainedTerminal) {
@@ -2532,7 +2532,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                         disconnect()
                         reconnectTarget=retry
                         reconnectOffered=retry!=null
-                        status="Session list exceeds 1 MiB."
+                        status=ConnectionStatus.Idle.copy(message="Session list exceeds 1 MiB.")
                     }
                     else listBytes.write(event.bytes)
                 } else {renderConnectionOutput(event.bytes);attachOutputSeen=true;scheduleRemember(token)}
@@ -2628,14 +2628,14 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                             hostTrust.replacementOffer(probe.endpoint,event.actual,generation)
                         else hostTrust.offer(probe.endpoint,event.actual,generation)
                         offeredRequest=probe.resumeRequest
-                        status=when {
+                        status=ConnectionStatus.Idle.copy(message=when {
                             expected==null -> "New SSH host. Confirm its fingerprint to continue."
                             expected==event.actual -> "Offered fingerprint matches the saved pin. No authentication sent."
                             else -> "HOST KEY MISMATCH. Connection rejected."
-                        }
+                        })
                     } else {
                         hostKeyMismatch=event.expected!=null && event.expected==storedPin && event.actual!=event.expected
-                        status="HOST KEY MISMATCH. Connection rejected."
+                        status=ConnectionStatus.Idle.copy(message="HOST KEY MISMATCH. Connection rejected.")
                     }
                 }
                 is SshSession.Event.Closed -> {
@@ -2649,14 +2649,14 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                         listing=false
                         if(event.exitStatus==0) try {
                             publishSessionList()
-                        } catch(e:Exception) {finishStartup();cancelPicker();reconnectOffered=true;status="Could not read ${closingBackend.label} agent data. Check the installed version."}
-                        else {finishStartup();cancelPicker();status=closingBackend.listFailure(event.exitStatus,listErrors.toByteArray())}
+                        } catch(e:Exception) {finishStartup();cancelPicker();reconnectOffered=true;status=ConnectionStatus.Idle.copy(message="Could not read ${closingBackend.label} agent data. Check the installed version.")}
+                        else {finishStartup();cancelPicker();status=ConnectionStatus.Idle.copy(message=closingBackend.listFailure(event.exitStatus,listErrors.toByteArray()))}
                     } else if(finishStartup()) {
                         terminalVisible=false
                         reconnectOffered=true
-                        status=attachError ?: "Could not reopen the previous agent."
-                    } else status=attachError ?: if(event.exitStatus==0) "Disconnected · remote session ended."
-                        else "Disconnected · remote exit ${event.exitStatus ?: "unknown"}"
+                        status=ConnectionStatus.Idle.copy(message=attachError ?: "Could not reopen the previous agent.")
+                    } else status=ConnectionStatus.Idle.copy(message=attachError ?: if(event.exitStatus==0) "Disconnected · remote session ended."
+                        else "Disconnected · remote exit ${event.exitStatus ?: "unknown"}")
                 }
                 is SshSession.Event.Failed -> {
                     if(sshNavigation==SshNavigation.LucidChat) {closeLucidChat();return@post}
@@ -2666,7 +2666,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                     reconnectOffered=probeContext==null
                     val automatic=finishStartup()
                     clearPendingSave();probeContext=null;clearResume();cancelPicker();rememberCandidate=null;passphrase="";listing=false;busy=false
-                    status=if(automatic) "Automatic reconnect failed. ${event.message}" else event.message
+                    status=ConnectionStatus.Idle.copy(message=if(automatic) "Automatic reconnect failed. ${event.message}" else event.message)
                 }
             }
           } finally {if(dataEvent) pendingOutput.release()}
@@ -2723,28 +2723,28 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         val namedSession=tuiSessionName.takeIf {backend==AgentBackend.TUI}
         if(namedSession!=null && TuiAgents.parseSession(namedSession)!=namedSession) {
             finishStartup()
-            status="Enter a valid Herdr TUI session name or leave it blank for the default."
+            status=ConnectionStatus.Idle.copy(message="Enter a valid Herdr TUI session name or leave it blank for the default.")
             return
         }
         val endpoint=selectedEndpoint
-        if(endpoint==null) {status="Enter a valid host and port (1–65535).";return}
-        if(!probe && (user.isBlank() || (!list && attach==null && command.isBlank()))) {status="Enter a username and, for custom attach, a command.";return}
+        if(endpoint==null) {status=ConnectionStatus.Idle.copy(message="Enter a valid host and port (1–65535).");return}
+        if(!probe && (user.isBlank() || (!list && attach==null && command.isBlank()))) {status=ConnectionStatus.Idle.copy(message="Enter a username and, for custom attach, a command.");return}
         val expected=hostTrust.pin(endpoint)
         if(automatic && (expected==null || !isSshSha256Pin(expected) || !keyRemembered ||
             keyUri?.let {runCatching {hasReadGrant(it)}.getOrDefault(false)}!=true)) {
             finishStartup()
-            status="Automatic reconnect needs a remembered key and a saved host fingerprint. Connect manually."
+            status=ConnectionStatus.Idle.copy(message="Automatic reconnect needs a remembered key and a saved host fingerprint. Connect manually.")
             return
         }
         if(pinnedOnly && (expected==null || !isSshSha256Pin(expected))) {
             reconnectOffered=false
-            status="Verify the SSH host before reconnecting."
+            status=ConnectionStatus.Idle.copy(message="Verify the SSH host before reconnecting.")
             return
         }
         val checking=probe || expected==null
-        if(!probe && keyUri==null) {status="Select a private key file.";return}
+        if(!probe && keyUri==null) {status=ConnectionStatus.Idle.copy(message="Select a private key file.");return}
         val cfg=SshConfig(endpoint.host,endpoint.port,user.trim().ifBlank{"probe"},if(checking)null else expected)
-        if(attach!=null && (listedConfig!=cfg || listedBackend!=backend || listedTuiSession!=namedSession || attach !in sessions || attach.state!="live")) {cancelPicker();status="Connection details changed. Choose sessions again.";return}
+        if(attach!=null && (listedConfig!=cfg || listedBackend!=backend || listedTuiSession!=namedSession || attach !in sessions || attach.state!="live")) {cancelPicker();status=ConnectionStatus.Idle.copy(message="Connection details changed. Choose sessions again.");return}
         if(!probe) resumeConnection()
         reconnectOffered=false
         reconnectTarget=if(checking) null else reconnectProfile()?.let { profile ->
@@ -2776,11 +2776,11 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         }
         attachStarted=false;attachOutputSeen=false
         rememberCandidate=if(attach!=null) backend.rememberedKey(endpoint,cfg.user,namedSession) to attach.address else null
-        demo=false; busy=true; status=when {
+        demo=false; busy=true; status=ConnectionStatus.Idle.copy(message=when {
             checking -> "Checking host key (no authentication)…"
             automatic -> "Connecting to your SSH host…"
             else -> "Connecting…"
-        }
+        })
         val request=++generation
         val targetVault=vault
         if(checking) probeContext=Probe(endpoint,request,probe,if(probe || attach!=null)null else Request(list,autoSelect,backend,namedSession))
@@ -2833,7 +2833,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                         terminalVisible=false
                         clearRetainedOutput()
                         credentialNotice="Saved passphrase could not be unlocked. Enter it again."
-                        status="Enter the key passphrase and try again."
+                        status=ConnectionStatus.Idle.copy(message="Enter the key passphrase and try again.")
                         return@launch
                     }
                 }
@@ -2857,10 +2857,10 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                     if(!checking && (e is SecurityException || e is FileNotFoundException)) {
                         forgetKey()
                         credentialNotice="Key access was lost. Select the file again."
-                        status="Could not access the SSH key."
+                        status=ConnectionStatus.Idle.copy(message="Could not access the SSH key.")
                     } else {
                         reconnectOffered=true
-                        status=if(e is IllegalArgumentException) e.message ?: "Invalid input" else "Could not load key. Select the file again."
+                        status=ConnectionStatus.Idle.copy(message=if(e is IllegalArgumentException) e.message ?: "Invalid input" else "Could not load key. Select the file again.")
                     }
                 }
             } finally {key?.fill(0);unlocked?.fill(0);secret.fill(0)}
@@ -2891,7 +2891,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         if(previous!=uri) releaseKeyIfUnused(previous)
         credentialNotice=if(keyRemembered) "Key file remembered on this device." else "Android did not let the app remember this key. It is available for this session only."
         if(!cleared) credentialNotice+=" Old saved passphrase could not be fully cleared."
-        status="Key selected."
+        status=ConnectionStatus.Idle.copy(message="Key selected.")
     }
 
     fun forgetKey() {
@@ -2920,10 +2920,10 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         clearRetainedOutput()
         noteManualConnectionAction();finishStartup();reconnectOffered=false;reconnectTarget=null;invalidateOffer()
         generation++;clearPendingSave();clearResume();rememberCandidate=null;ssh.disconnect()
-        busy=false;listing=false;cancelPicker();status="Disconnected"
+        busy=false;listing=false;cancelPicker();status=ConnectionStatus.Idle
     }
     fun showDemo() {
-        disconnect();resumeConnection();demo=true;terminalVisible=true;status="LOCAL DEMO · no SSH connection"
+        disconnect();resumeConnection();demo=true;terminalVisible=true;status=ConnectionStatus.Idle.copy(message="LOCAL DEMO · no SSH connection")
         emulator.writeInput("\u001b[2J\u001b[HHerdr Pocket · local renderer demo\r\n\r\n".toByteArray())
         val bitmap=Bitmap.createBitmap(240,100,Bitmap.Config.ARGB_8888)
         val canvas=Canvas(bitmap);canvas.drawColor(android.graphics.Color.rgb(30,55,65))
@@ -3168,12 +3168,12 @@ private fun ConnectionSettingsScreen(
                 Text(current.address,style=MaterialTheme.typography.bodyMedium)
             }
             ConnectionSection(R.string.connection_status_section) {
-                Text(m.status,style=MaterialTheme.typography.bodyLarge,
+                Text(m.status.text,style=MaterialTheme.typography.bodyLarge,
                     modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})
                 if(m.canReviewHostKey) OutlinedButton(onClick={m.connect(probe=true)}) {Text("Review changed host key")}
                 if(m.canReconnect) OutlinedButton(onClick={m.reconnect(); if(m.busy) m.resumeConnection()}) {Text(stringResource(R.string.reconnect))}
                 if(m.busy || m.hasRosterConnection) OutlinedButton(onClick={m.disconnect(manual=true)}) {
-                    Text(if(m.status=="Connected · SSH PTY" || m.hasRosterConnection) "Disconnect" else "Cancel connection")
+                    Text(if(m.status.state==ConnectionState.TERMINAL || m.hasRosterConnection) "Disconnect" else "Cancel connection")
                 }
             }
             if(current!=null) {
@@ -3361,8 +3361,8 @@ private fun SavedConnectionsScreen(m:PocketModel,onOpenAgents:()->Unit) {
                 OutlinedButton(onClick={m.editHost(null)},modifier=Modifier.fillMaxWidth()) {Text("Add connection")}
                 OutlinedButton(onClick=m::openAppSettings,modifier=Modifier.fillMaxWidth()) {Text("App settings")}
                 if(hosts.isEmpty()) Text("No saved connections yet.")
-                if(selected!=null && !m.connectionIsOpen && m.status!="Disconnected") {
-                    Text(m.status,modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})
+                if(selected!=null && !m.connectionIsOpen && !m.status.isDisconnected) {
+                    Text(m.status.text,modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})
                 }
                 if(m.connectionIsOpen && hosts.size>1) Text("Connecting to another host switches Pocket to that host.")
                 if(m.hostManageNotice.isNotBlank()) Text(m.hostManageNotice,
@@ -3762,7 +3762,7 @@ private data class PendingTerminalLink(val target:TerminalWebLink,val route:Remo
                         Text(stringResource(R.string.reconnect),fontSize=20.sp)
                     }
                 }
-                Text(m.status,fontSize=17.sp,textAlign=androidx.compose.ui.text.style.TextAlign.Center,
+                Text(m.status.text,fontSize=17.sp,textAlign=androidx.compose.ui.text.style.TextAlign.Center,
                     modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})
             }
             OutlinedButton(onClick=m::leaveTerminalRecovery) {
