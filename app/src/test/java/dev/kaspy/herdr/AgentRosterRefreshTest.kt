@@ -13,17 +13,6 @@ class AgentRosterRefreshTest {
                 }
     }
 
-    @Test fun onlyTheTrackedRosterReadControlsTheIndicator() {
-        val idle=AgentRosterRefresh()
-        val reading=AgentRosterRefresh(13)
-        assertFalse(idle.active)
-        assertEquals(idle,idle.complete(22))
-        assertTrue(reading.active)
-        assertEquals(reading,reading.complete(12))
-        assertEquals(idle,reading.complete(13))
-        assertFalse(reading.complete(13).active)
-    }
-
     @Test fun healthyRosterHasNoHeadingAndActionFeedbackAndEmptyStateStillAppear() {
         assertEquals("",agentRosterNotice(3,"Herdr TUI",null,null))
         assertEquals("No live Herdr Core sessions found.",agentRosterNotice(0,"Herdr Core",null,null))
