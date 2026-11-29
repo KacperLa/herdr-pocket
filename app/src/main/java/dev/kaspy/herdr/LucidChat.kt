@@ -407,10 +407,10 @@ private fun LucidTextBubble(outgoing:Boolean,continuation:Boolean,text:String) {
             color=PocketInk.copy(alpha=if(outgoing) .12f else .07f),
             contentColor=PocketInk,
         ) {
-            Column(Modifier.padding(10.dp)) {
-                if(!continuation)
-                    Text(if(outgoing) "You" else "Agent",style=MaterialTheme.typography.labelLarge)
-                SelectionContainer {Text(text)}
+            SelectionContainer(Modifier.padding(10.dp)) {
+                Text(text,Modifier.semantics {
+                    if(!continuation) contentDescription=if(outgoing) "You" else "Agent"
+                })
             }
         }
     }
