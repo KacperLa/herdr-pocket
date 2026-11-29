@@ -236,13 +236,11 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                 contentPadding=PaddingValues(top=header.fadeHeight+4.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 items(history,key={it.optLong("seq")}) { row ->
                     when(row.optString("type")) {
-                        "user","text" -> Surface(shape=PocketPanelShape,color=if(row.optString("type")=="user") PocketInk.copy(alpha=.12f) else PocketBlack) {
-                            Column(Modifier.fillMaxWidth().padding(10.dp)) {
-                                if(!row.optBoolean("continuesReply"))
-                                    Text(if(row.optString("type")=="user") "You" else "Agent",style=MaterialTheme.typography.labelLarge)
-                                SelectionContainer {Text(lucidSafeDisplay(row.optString("text"),48000))}
-                            }
-                        }
+                        "user","text" -> LucidTextBubble(
+                            outgoing=row.optString("type")=="user",
+                            continuation=row.optBoolean("continuesReply"),
+                            text=lucidSafeDisplay(row.optString("text"),48000),
+                        )
                         "progress" -> lucidSafeDisplay(listOf(row.optString("title"),row.optString("status"))
                             .filter(String::isNotBlank).joinToString(" · ")).takeIf(String::isNotBlank)?.let {
                                 LucidStatusUpdate("Progress",listOf(it))
@@ -376,6 +374,26 @@ internal fun lucidDictationDraft(current:String,transcript:String):String? {
             drawLine(color,Offset(size.width*.5f,size.height*.78f),top,stroke,StrokeCap.Round)
             drawLine(color,top,Offset(size.width*.23f,size.height*.49f),stroke,StrokeCap.Round)
             drawLine(color,top,Offset(size.width*.77f,size.height*.49f),stroke,StrokeCap.Round)
+        }
+    }
+}
+
+@Composable
+private fun LucidTextBubble(outgoing:Boolean,continuation:Boolean,text:String) {
+    Box(Modifier.fillMaxWidth(),contentAlignment=if(outgoing) Alignment.CenterEnd else Alignment.CenterStart) {
+        Surface(
+            modifier=Modifier.fillMaxWidth(.86f).wrapContentWidth(
+                align=if(outgoing) Alignment.End else Alignment.Start,
+            ),
+            shape=PocketPanelShape,
+            color=PocketInk.copy(alpha=if(outgoing) .12f else .07f),
+            contentColor=PocketInk,
+        ) {
+            Column(Modifier.padding(10.dp)) {
+                if(!continuation)
+                    Text(if(outgoing) "You" else "Agent",style=MaterialTheme.typography.labelLarge)
+                SelectionContainer {Text(text)}
+            }
         }
     }
 }
