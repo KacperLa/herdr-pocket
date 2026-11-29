@@ -103,15 +103,16 @@ class SshEventPumpTest {
         val count = 200
         val pump = SshEventPump(8)
         val collected = mutableListOf<SshEventPump.Entry>()
+        // Drains before the teardown below, which drops whatever is still queued.
         val consumer = launch(Dispatchers.Default) {
-            while (true) collected.add(pump.receive() ?: break)
+            repeat(count) { collected.add(checkNotNull(pump.receive())) }
         }
         try {
             for (i in 0 until count) assertTrue("emit $i", pump.emit(i.toLong(), output(i)))
+            withTimeout(5_000) { consumer.join() }
         } finally {
             pump.shutdown()
         }
-        withTimeout(5_000) { consumer.join() }
 
         assertEquals(count, collected.size)
         assertEquals((0 until count).map { it.toLong() }, collected.map { it.token })
@@ -132,7 +133,9 @@ class SshEventPumpTest {
         assertTrue(pump.emit(0, output(0)))
         try {
             scope.launch {
-                pump.collect(SshDrainLimit(maxEntries = 2)) { entry ->
+                // Count-only limit: the time slice has its own test and could end this batch
+                // after one entry on a loaded worker.
+                pump.collect(SshDrainLimit(maxEntries = 2, maxNanos = Long.MAX_VALUE)) { entry ->
                     received.incrementAndGet()
                     pump.emit(entry.token, entry.event)
                 }
