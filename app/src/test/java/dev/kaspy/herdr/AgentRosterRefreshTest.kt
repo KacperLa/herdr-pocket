@@ -31,4 +31,10 @@ class AgentRosterRefreshTest {
         assertEquals("Agent started in the new tab.",agentRosterNotice(0,"Herdr TUI","Agent started in the new tab.",null))
         assertEquals("Check the tab.",agentRosterNotice(2,"Herdr TUI",null,"Check the tab."))
     }
+    @Test fun lucidLookupBannerClearsWhenReturningFromChatButErrorsRemainVisible() {
+        assertEquals("Checking for Lucid chat…",agentRosterBanner(false,true,""))
+        assertNull(agentRosterBanner(false,false,""))
+        assertEquals("Could not verify Lucid chat.",agentRosterBanner(false,false,"Could not verify Lucid chat."))
+        assertEquals("Connecting to SSH…",agentRosterBanner(true,false,""))
+    }
 }

@@ -69,7 +69,7 @@ internal class LiveVoiceForegroundService : Service() {
             .setAction(ACTION_STOP).setData(Uri.parse("herdr-pocket-live://end/$token"))
             .putExtra(EXTRA_TOKEN, token), PendingIntent.FLAG_IMMUTABLE)
         val notification = Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_terminal_live_voice)
+            .setSmallIcon(R.drawable.ic_lucid_live_voice)
             .setContentTitle(getString(R.string.live_voice_notification_title))
             .setContentText(getString(R.string.live_voice_notification_body))
             .setCategory(Notification.CATEGORY_SERVICE)

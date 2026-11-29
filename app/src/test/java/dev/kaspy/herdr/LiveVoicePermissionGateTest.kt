@@ -25,4 +25,9 @@ class LiveVoicePermissionGateTest {
         assertSame(first,gate.claim(first,resumed=true))
         assertNull(gate.claim(first,resumed=true))
     }
+    @Test fun onlyTicketRelayPromptsForCredentialsBeforeConnecting() {
+        assertEquals(LiveVoiceStartAction.START_DIRECT,LiveVoiceProfile.FOSS_LIVE.startAction())
+        assertEquals(LiveVoiceStartAction.START_DIRECT,LiveVoiceProfile.GPT_LIVE.startAction())
+        assertEquals(LiveVoiceStartAction.ENTER_TICKET,LiveVoiceProfile.RELAY_TICKET.startAction())
+    }
 }

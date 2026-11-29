@@ -35,17 +35,33 @@ pids=()
 for dep in "${deps[@]}"; do fetch "$dep" & pids+=("$!"); done
 for pid in "${pids[@]}"; do wait "$pid"; done
 
-src="$ROOT/app/src/main/java/dev/kaspy/herdr"
-test="$ROOT/app/src/test/java/dev/kaspy/herdr"
-cp_compile="jars/kotlin-stdlib-2.1.21.jar:jars/jsch-2.28.8.jar:jars/json-20250517.jar:jars/junit-4.13.2.jar"
+# app/build.gradle.kts owns the harness source list and resolves it against the Gradle
+# source sets, so a renamed or moved file fails there instead of leaving a stale path here.
+gradle -q -p "$ROOT" :app:printHarnessSources > harness-sources
+sources=()
+test_classes=()
+while IFS=$'\t' read -r source_set path; do
+    case "$source_set" in
+        main|test) ;;
+        *) echo "Unexpected :app:printHarnessSources line: $source_set $path" >&2; exit 1 ;;
+    esac
+    sources+=("$path")
+    if [[ "$source_set" == "test" ]]; then
+        test_classes+=("dev.kaspy.herdr.$(basename "$path" .kt)")
+    fi
+done < harness-sources
+if (( ${#test_classes[@]} == 0 )); then
+    echo ":app:printHarnessSources returned no test sources" >&2
+    exit 1
+fi
+
+cp_compile="jars/kotlin-stdlib-2.1.21.jar:jars/kotlinx-coroutines-core-jvm-1.8.0.jar:jars/jsch-2.28.8.jar:jars/json-20250517.jar:jars/junit-4.13.2.jar"
 java -cp 'jars/*' org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect \
     -classpath "$cp_compile" -d classes \
-    "$src/AgentBackend.kt" "$src/AgentSelection.kt" "$src/AgentFiles.kt" "$src/AgentSftp.kt" "$src/AgentRosterRefresh.kt" "$src/TuiMutations.kt" "$src/PhysicalMouseWheel.kt" "$src/TuiAttachFrame.kt" "$src/ReconnectTarget.kt" "$src/SshSession.kt" "$src/SshConfig.kt" "$src/CoreSessions.kt" "$src/HostTrust.kt" "$src/PassphraseCipher.kt" "$src/TerminalFont.kt" "$src/TerminalMouse.kt" "$src/TerminalTouchTap.kt" "$src/StartupReconnect.kt" \
-    "$test/SshSessionTest.kt" "$test/AgentFilesTest.kt" "$test/CoreSessionsTest.kt" "$test/ReconnectTargetTest.kt" "$test/HostTrustTest.kt" "$test/PassphraseVaultTest.kt" "$test/TerminalFontTest.kt" "$test/TerminalMouseTest.kt" "$test/TerminalTouchTapTest.kt" "$test/StartupReconnectTest.kt" "$test/TuiAgentsTest.kt" "$test/AgentRosterRefreshTest.kt" "$test/TuiMutationsTest.kt" "$test/PhysicalMouseWheelTest.kt" \
+    "${sources[@]}" \
     "$ROOT/tests/ssh/Harness.kt"
 
-java -cp 'jars/*:classes' org.junit.runner.JUnitCore \
-    dev.kaspy.herdr.AgentFilesTest dev.kaspy.herdr.SshSessionTest dev.kaspy.herdr.CoreSessionsTest dev.kaspy.herdr.ReconnectTargetTest dev.kaspy.herdr.HostTrustTest dev.kaspy.herdr.PassphraseVaultTest dev.kaspy.herdr.TerminalFontTest dev.kaspy.herdr.TerminalMouseTest dev.kaspy.herdr.TerminalTouchTapTest dev.kaspy.herdr.StartupReconnectTest dev.kaspy.herdr.TuiAgentsTest dev.kaspy.herdr.AgentRosterRefreshTest dev.kaspy.herdr.TuiMutationsTest dev.kaspy.herdr.PhysicalMouseWheelTest
+java -cp 'jars/*:classes' org.junit.runner.JUnitCore "${test_classes[@]}"
 
 fixture_python="${HERDR_FIXTURE_PYTHON:-}"
 if [[ -z "$fixture_python" ]]; then

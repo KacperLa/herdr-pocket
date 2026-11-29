@@ -15,7 +15,7 @@ internal object LiveSecretStore {
     private fun key(store:KeyStore)=store.getKey(ALIAS,null) as? SecretKey
 
     @Synchronized fun seal(scope:String,secret:String):String? = runCatching {
-        require(LiveExtractionClient.validKey(secret))
+        require(LiveVoiceProtocol.validBearer(secret))
         val key=key(store()) ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,PROVIDER).run {
             init(KeyGenParameterSpec.Builder(ALIAS,KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -30,6 +30,6 @@ internal object LiveSecretStore {
         val saved=record?.let(PassphraseCipher::decode) ?: return null
         val key=key(store()) ?: return null
         val bytes=PassphraseCipher.decrypt(key,aad(scope),saved) ?: return null
-        try {bytes.toString(Charsets.UTF_8).takeIf(LiveExtractionClient::validKey)} finally {bytes.fill(0)}
+        try {bytes.toString(Charsets.UTF_8).takeIf(LiveVoiceProtocol::validBearer)} finally {bytes.fill(0)}
     }.getOrNull()
 }

@@ -3,12 +3,8 @@ package dev.kaspy.herdr
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class AgentFilesRoot(val path: String, val workspaceFallback: Boolean)
-
 internal object AgentFiles {
-    private val stable = Regex("(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})(?:\\+[a-zA-Z0-9.-]+)?")
-
-    fun root(json: String, terminalId: String): AgentFilesRoot? {
+    fun root(json: String, terminalId: String): String? {
         val reply = JSONObject(json)
         val result = reply.optJSONObject("result")
         val snapshot = result?.takeIf { it.opt("type") == "session_snapshot" }?.optJSONObject("snapshot")
@@ -28,15 +24,11 @@ internal object AgentFiles {
             agentId!=null && paneId!=null && agentId!=paneId
         }) return null
 
-        val version=stable.matchEntire(snapshot?.optString("version").orEmpty())
-        val reliable=version?.let {it.groupValues[1].toInt()>=1 || it.groupValues[2].toInt()>=9}==true
         // A plain TUI shell only appears as a pane, not an agent. Use fresh metadata
         // for that exact terminal, never the currently focused pane or SSH's default cwd.
         val rows=listOfNotNull(pane,agent)
-        val foreground=if(reliable) rows.firstNotNullOfOrNull {absolute(it.opt("foreground_cwd"))} else null
-        if(foreground!=null) return AgentFilesRoot(foreground,false)
-        val fallback=rows.firstNotNullOfOrNull {absolute(it.opt("cwd"))} ?: return null
-        return AgentFilesRoot(fallback,true)
+        return rows.firstNotNullOfOrNull {absolute(it.opt("foreground_cwd"))}
+            ?: rows.firstNotNullOfOrNull {absolute(it.opt("cwd"))}
     }
 
     private fun typedRows(legacy:JSONObject?,type:String,field:String):JSONArray? =

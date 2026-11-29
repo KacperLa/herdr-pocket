@@ -24,13 +24,28 @@ internal class StartupReconnect {
     ): StartupReconnectProfile? {
         if (!available) return null
         available = false
-        if (profile == null || !rememberedKeyReadable || pinnedHostKey == null ||
-            !isSshSha256Pin(pinnedHostKey)
-        ) return null
-        val endpoint = HostEndpoint.parse(profile.host, profile.port.toString()) ?: return null
-        val user = profile.user.trim().takeIf { it.isNotEmpty() && it.none(Char::isISOControl) } ?: return null
-        return StartupReconnectProfile(endpoint.host, endpoint.port, user)
+        return trustedReconnectProfile(profile,rememberedKeyReadable,pinnedHostKey)
     }
+}
+
+internal fun trustedReconnectProfile(
+    profile:StartupReconnectProfile?,rememberedKeyReadable:Boolean,pinnedHostKey:String?,
+):StartupReconnectProfile? {
+    if(profile==null || !rememberedKeyReadable || pinnedHostKey==null || !isSshSha256Pin(pinnedHostKey)) return null
+    val endpoint=HostEndpoint.parse(profile.host,profile.port.toString()) ?: return null
+    val user=profile.user.trim().takeIf {it.isNotEmpty() && it.none(Char::isISOControl)} ?: return null
+    return StartupReconnectProfile(endpoint.host,endpoint.port,user)
+}
+
+internal enum class SshForegroundAction {REFRESH,RECONNECT,REUSE}
+
+internal fun sshForegroundAction(
+    connected:Boolean,rosterVisible:Boolean,rosterBusy:Boolean,connectionBusy:Boolean,manualDisconnect:Boolean,
+):SshForegroundAction = when {
+    manualDisconnect -> SshForegroundAction.REUSE
+    connected && rosterVisible && !rosterBusy -> SshForegroundAction.REFRESH
+    !connected && !connectionBusy -> SshForegroundAction.RECONNECT
+    else -> SshForegroundAction.REUSE
 }
 
 /** A missing or ambiguous remembered session must not redirect startup to another agent. */

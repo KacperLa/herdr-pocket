@@ -8,7 +8,6 @@
     <string name="agent_files_loading">Loading files…</string>
     <string name="agent_files_truncated">Showing only the start of this file.</string>
     <string name="agent_files_empty_file">This file is empty.</string>
-    <string name="agent_files_workspace_fallback">Pane’s workspace folder</string>
     <string name="agent_files_parent">Up one folder</string>
     <string name="agent_files_empty_folder">This folder is empty.</string>
     <string name="agent_files_folder">Folder</string>

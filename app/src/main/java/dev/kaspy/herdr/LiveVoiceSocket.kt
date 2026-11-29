@@ -29,7 +29,7 @@ internal class LiveVoiceSocket:AutoCloseable {
     private var output:OutputStream?=null
 
     fun connect(endpoint:URI,bearer:String) {
-        require(LiveVoiceProtocol.endpoint(endpoint.toASCIIString())==endpoint && LiveExtractionClient.validKey(bearer))
+        require(LiveVoiceProtocol.endpoint(endpoint.toASCIIString())==endpoint && LiveVoiceProtocol.validBearer(bearer))
         val host=endpoint.host.removeSurrounding("[","]")
         val port=if(endpoint.port==-1) 443 else endpoint.port
         val raw=Socket()
@@ -61,6 +61,10 @@ internal class LiveVoiceSocket:AutoCloseable {
     fun allowSessionIdle() {transport.get()?.soTimeout=120_000}
 
     fun text(value:String)=send(1,value.toByteArray(Charsets.UTF_8))
+    fun textFrame(frame:()->String?) {
+        synchronized(this) {frame()?.let(::text)}
+    }
+
     private fun send(opcode:Int,data:ByteArray) {
         synchronized(this) {
             if(closed.get()) throw EOFException()

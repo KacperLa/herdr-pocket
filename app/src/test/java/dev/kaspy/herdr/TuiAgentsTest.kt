@@ -106,10 +106,36 @@ class TuiAgentsTest {
         assertTrue(frame.observe(byteArrayOf()))
     }
 
-    @Test fun alternateFirstFrameOrderingFromOlderHerdr() {
+    @Test fun acceptsAnyCurrentPrologueOrderingAroundTheClear() {
+        // Herdr reordered the cursor hide and the OSC-8 reset around the clear
+        // between releases while each attach kept starting from a cleared screen.
+        val prologues=listOf(
+            "\u001b[?2026h\u001b[?25l\u001b]8;;\u001b\\\u001b[2J",
+            "\u001b[?25l\u001b[?2026h\u001b]8;;\u001b\\\u001b[2J",
+            "\u001b[?2026h\u001b[2J\u001b[?25l\u001b]8;;\u001b\\",
+            "\u001b[?2026h\u001b[2J",
+        )
+        for(prologue in prologues) {
+            val frame=TuiAttachFrame()
+            val bytes=(prologue+"\u001b[1;1H\u001b[?25h\u001b[?2026l").toByteArray()
+            for(i in bytes.indices) assertEquals(i==bytes.lastIndex,frame.observe(bytes,i,1))
+        }
+    }
+
+    @Test fun ignoresUnclearedSyncBlocksAndIncompleteRepaints() {
+        for(ignored in listOf(
+            "\u001b[?2026h\u001b[?25lno clear\u001b[?2026l",
+            "\u001b[?2026h\u001b[?25l\u001b[?2026l",
+            "\u001b[?2026h\u001b[2Junterminated",
+        )) assertFalse(TuiAttachFrame().observe(ignored.toByteArray()))
+        assertTrue(TuiAttachFrame().observe("\u001b[?2026h\u001b[2Jfilled\u001b[?2026l".toByteArray()))
+    }
+
+    @Test fun resumesWatchingAfterAnUnclearedBlockInsteadOfTrustingEarlyBytes() {
         val frame=TuiAttachFrame()
-        assertFalse(frame.observe("\u001b[?25l\u001b[?2026h\u001b]8;;\u001b\\".toByteArray()))
-        assertTrue(frame.observe("\u001b[2J\u001b[H\u001b[?2026l".toByteArray()))
+        assertFalse(frame.observe(
+            "\u001b[?2026h\u001b[?25lno clear\u001b[?2026l\u001b[?2026h\u001b[?25l".toByteArray()))
+        assertTrue(frame.observe("\u001b[2Jready\u001b[?2026l".toByteArray()))
     }
 
     @Test fun ignoresPreAttachTerminalModesClearAndRefusalText() {
@@ -139,6 +165,7 @@ class TuiAgentsTest {
             app.writeText("""
                 #!/bin/sh
                 printf '%s\n' "${'$'}*" >> "${'$'}HOME/calls"
+                if [ "${'$'}1" = '--version' ]; then printf '%s\n' 'herdr 0.9.5'; exit 0; fi
                 if [ "${'$'}1" = '--session' ]; then shift 2; fi
                 case "${'$'}1 ${'$'}2" in
                     'api snapshot')
@@ -178,7 +205,7 @@ class TuiAgentsTest {
                     .map {"--session coding.dev $it"},calls)
                 assertEquals("Codex · 1",TuiAgents.parse(data).single().name)
             }
-            assertEquals(listOf("--session coding.dev terminal attach term_abc"),
+            assertEquals(listOf("--version","--session coding.dev terminal attach term_abc"),
                 run(TuiAgents.attachCommand("term_abc","coding.dev")).second)
             assertTrue(runCatching {TuiAgents.listCommand("--socket")}.isFailure)
         } finally {
@@ -410,7 +437,7 @@ class TuiAgentsTest {
         assertTrue(search("",SpaceStatusFilter.IDLE).isEmpty())
     }
 
-    @Test fun stagedSwitchChecksTheBinaryVersionWithoutChangingNormalAttach() {
+    @Test fun attachVerifiesTheMinimumVersionBeforeItStartsHerdr() {
         val root=Files.createTempDirectory("herdr tui ").toFile()
         try {
             val app=root.resolve(".local/bin/herdr")
@@ -424,7 +451,7 @@ class TuiAgentsTest {
                 printf '%s\n' "${'$'}@"
             """.trimIndent()+"\n")
             assertTrue(app.setExecutable(true))
-            fun run(version:String,command:String,expectedExit:Int):List<String> {
+            fun run(command:String,version:String="herdr 0.9.5"):Pair<Int,List<String>> {
                 val pb=ProcessBuilder("/bin/sh","-c",command).redirectErrorStream(true)
                 pb.environment().apply {
                     put("PATH",root.resolve("no-path").path)
@@ -433,19 +460,20 @@ class TuiAgentsTest {
                 }
                 val process=pb.start()
                 assertTrue(process.waitFor(3,TimeUnit.SECONDS))
-                assertEquals(version,expectedExit,process.exitValue())
-                return process.inputStream.bufferedReader().readLines()
+                return process.exitValue() to process.inputStream.bufferedReader().readLines()
             }
-            val command=AgentBackend.TUI.switchCommand("term_abc","office")
-            val actualArgv=listOf("--session","office","terminal","attach","term_abc")
-            for (version in listOf("herdr 0.6.6","herdr 0.7.2","herdr 0.9.5","herdr 0.9.5-preview.23")) {
-                assertEquals(actualArgv,run(version,command,0))
+            val command=AgentBackend.TUI.attachCommand("term_abc","office")
+            assertEquals(0 to listOf("--session","office","terminal","attach","term_abc"),
+                run(command,"herdr 0.9.5"))
+            assertEquals(0 to listOf("--session","office","terminal","attach","term_abc"),
+                run(command,"herdr 1.4.0"))
+            // A refused attach must never reach Herdr, so the old PTY keeps its owner.
+            for(unsupported in listOf("herdr 0.9.4","herdr 0.8.2","herdr 0.10","herdr","herdr nightly","")) {
+                val (exit,output)=run(command,unsupported)
+                assertEquals(unsupported,78,exit)
+                assertEquals(unsupported,listOf("HERDR_POCKET_UNSUPPORTED_DIRECT_ATTACH"),output)
             }
-            for (version in listOf("","herdr 0.6.5","unrelated-0.9.5","herdr 1.0.0","herdr 0.9.x")) {
-                assertEquals(listOf("HERDR_POCKET_UNVERIFIED_DIRECT_ATTACH"),run(version,command,78))
-            }
-            assertEquals(actualArgv,run("herdr 0.6.5",TuiAgents.attachCommand("term_abc","office"),0))
-            assertEquals(CoreSessions.attachCommand("box/t4"),AgentBackend.CORE.switchCommand("box/t4"))
+            assertEquals(CoreSessions.attachCommand("box/t4"),AgentBackend.CORE.attachCommand("box/t4"))
         } finally {
             root.deleteRecursively()
         }
@@ -468,6 +496,8 @@ class TuiAgentsTest {
         assertTrue(TuiAgents.attachFailure(
             "herdr: server shut down: terminal attach failed: terminal term_abc already has an attached client; retry with --takeover".toByteArray(),
         ).orEmpty().contains("No takeover was attempted."))
+        assertTrue(TuiAgents.attachFailure("HERDR_POCKET_UNSUPPORTED_DIRECT_ATTACH".toByteArray())
+            .orEmpty().contains("0.9.5"))
         assertTrue(AgentBackend.TUI.listFailure(1,"server_not_running".toByteArray()).contains("No Herdr TUI server"))
         assertTrue(AgentBackend.TUI.listFailure(127,byteArrayOf()).contains("not found"))
         assertTrue(AgentBackend.TUI.listFailure(1,"protocol_mismatch".toByteArray()).contains("different versions"))

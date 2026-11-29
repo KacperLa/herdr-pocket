@@ -66,20 +66,16 @@ class LiveReadbackTest {
         assertEquals(parts,submitted)
     }
 
-    @Test fun optInStillRequiresFreshCallerInputAndVerifiedStoredReply() {
+    @Test fun automaticHandoffStillRequiresFreshCallerInputAndRejectsApprovalLikeAnswers() {
         val prompt="Check the tests"
-        assertFalse(LiveReviewPolicy.canSendPrompt(true,true,prompt))
-        assertFalse(LiveReviewPolicy.canSendPrompt(false,false,prompt))
-        assertTrue(LiveReviewPolicy.canSendPrompt(false,true,prompt))
-        for(answer in listOf("Yes","approve this","2","Go\nnow","-h")) {
-            assertFalse(answer,LiveReviewPolicy.canSendPrompt(false,true,answer))
+        assertEquals(LiveHandoffPolicy.Rejection.NO_FRESH_CALLER_INPUT,LiveHandoffPolicy.rejection(false,prompt))
+        assertNull(LiveHandoffPolicy.rejection(true,prompt))
+        for(answer in listOf("Yes","approve this","2")) {
+            assertEquals(answer,LiveHandoffPolicy.Rejection.APPROVAL_LIKE,LiveHandoffPolicy.rejection(true,answer))
         }
-        val reply="Verified text. ".repeat(150).trim()
-        val replyKind=PocketLiveReview.Kind.REPLY
-        assertTrue(LiveReviewPolicy.canReadBack(false,replyKind,true,reply,foss))
-        assertFalse(LiveReviewPolicy.canReadBack(true,replyKind,true,reply,foss))
-        assertFalse(LiveReviewPolicy.canReadBack(false,replyKind,false,reply,foss))
-        assertFalse(LiveReviewPolicy.canReadBack(false,PocketLiveReview.Kind.QUESTION,true,reply,foss))
+        for(invalid in listOf("Go\nnow","-h","x".repeat(4001))) {
+            assertEquals(LiveHandoffPolicy.Rejection.INVALID_PROMPT,LiveHandoffPolicy.rejection(true,invalid))
+        }
     }
 
     @Test fun fossAudioCommitIsFreshOneUseAndCannotBeReplayed() {

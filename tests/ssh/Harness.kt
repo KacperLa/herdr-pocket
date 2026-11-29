@@ -150,14 +150,6 @@ fun main() {
         check(list.id == listId && list.exitStatus == 0 && list.stderr.toString(Charsets.UTF_8) == "list diagnostic")
         val selected = CoreSessions.parse(list.stdout.toString(Charsets.UTF_8)).single().address
         check(selected == "box/t4")
-        val historyCommand="/bin/sh -c " + TuiAgents.quote("fixture=1\nexec codex app-server --listen stdio://")
-        val request="{\"id\":2}\n".toByteArray()
-        val exchangeId=checkNotNull(ssh.exchangeOnTransport(historyCommand,
-            SshSession.StdioExchange(request) { it.lineSequence().any { line -> line == "{\"id\":2,\"result\":{}}" } && it.endsWith('\n') }))
-        val exchanged=event() as SshSession.Event.OperationList
-        check(exchanged.id==exchangeId && exchanged.exitStatus==0)
-        check(exchanged.stdout.decodeToString().endsWith("{\"id\":2,\"result\":{}}\n"))
-        check(ssh.terminalIdentity()===oldTerminal)
         val failureId = checkNotNull(ssh.switchPty(CoreSessions.attachCommand("box/bad")))
         check((event() as SshSession.Event.OperationFailed).id == failureId)
         check(ssh.send("after failure".toByteArray()))
@@ -174,9 +166,9 @@ fun main() {
         check(coreShell.address=="t9" && !coreShell.isAgent)
         val (tuiAgents,tuiShells)=groupedLiveRoster(TuiAgents.parse(rpc(TuiAgents.listCommand("office"))))
         val tuiAgent=tuiAgents.single()
-        check(tuiAgent.name=="Codex 1" && tuiAgent.address=="term_busy")
+        check(tuiAgent.name=="Codex · 1" && tuiAgent.address=="term_busy")
         check(tuiShells.single().address=="term_shell")
-        val tuiBusyId=checkNotNull(ssh.switchPty(AgentBackend.TUI.switchCommand(tuiAgent.address,"office"),tui=true))
+        val tuiBusyId=checkNotNull(ssh.switchPty(AgentBackend.TUI.attachCommand(tuiAgent.address,"office"),tui=true))
         val tuiBusy=event() as SshSession.Event.OperationFailed
         check(tuiBusy.id==tuiBusyId && tuiBusy.message.contains("No takeover was attempted."))
         check(ssh.terminalIdentity()===oldTerminal)
@@ -235,7 +227,7 @@ fun main() {
         check(mouse.wheel(TerminalMouse.Direction.DOWN, 15, 9) == null)
         check(mouse.click(23, 14) == null)
         val tuiStarted = System.nanoTime()
-        val tuiSwitchId = checkNotNull(ssh.switchPty(AgentBackend.TUI.switchCommand(freshShell.address,"office"),tui=true))
+        val tuiSwitchId = checkNotNull(ssh.switchPty(AgentBackend.TUI.attachCommand(freshShell.address,"office"),tui=true))
         val opening = event()
         check(opening is SshSession.Event.Output && opening.bytes.toString(Charsets.UTF_8)=="previous PTY still live")
         check(ssh.terminalIdentity()===newTerminal)
@@ -255,23 +247,23 @@ fun main() {
         check(refreshed.id==shellLookup && refreshed.exitStatus==0)
         val rootReport=refreshed.stdout.toString(Charsets.UTF_8)
         val shellRoot=checkNotNull(AgentFiles.root(rootReport,freshShell.address))
-        check(shellRoot==AgentFilesRoot("/shell-root/live project",false))
-        check(AgentFiles.root(rootReport,"term_busy")==AgentFilesRoot("/alpha",false))
-        check(ssh.readFiles(newTerminal,shellRoot.path,emptyList(),false,false) {_,_ ->
+        check(shellRoot=="/shell-root/live project")
+        check(AgentFiles.root(rootReport,"term_busy")=="/alpha")
+        check(ssh.readFiles(newTerminal,shellRoot,emptyList(),false,false) {_,_ ->
             error("A stale Core PTY must not browse the shell's directory")
         }==null)
-        checkNotNull(ssh.readFiles(tuiTerminal,shellRoot.path,emptyList(),false,false) {_,result -> sftpResults.add(result)})
+        checkNotNull(ssh.readFiles(tuiTerminal,shellRoot,emptyList(),false,false) {_,result -> sftpResults.add(result)})
         check(ssh.sendToTerminal(tuiTerminal,"still at shell".toByteArray()))
         expectText("shell active while browsing")
         val shellFolder=sftpResult() as SftpRead.Folder
-        check(shellFolder.root==shellRoot.path && shellFolder.entries.map { it.name }==listOf("empty [1]*?","empty [1]neighbor","keep-folder","rmdir-race","ambiguous-delete.bin","capture.bin","delete [1]*?.bin","delete [1]abcX.bin","escape-link","folder-link","full-source.txt","inside.txt","slow.bin"))
+        check(shellFolder.root==shellRoot && shellFolder.entries.map { it.name }==listOf("empty [1]*?","empty [1]neighbor","keep-folder","rmdir-race","ambiguous-delete.bin","capture.bin","delete [1]*?.bin","delete [1]abcX.bin","escape-link","folder-link","full-source.txt","inside.txt","slow.bin"))
         check(ssh.terminalIdentity()===tuiTerminal)
         val downloads=LinkedBlockingQueue<SftpDownload>()
         val complete=File.createTempFile("outside-preview",".tmp",File("."))
-        check(ssh.downloadFile(newTerminal,shellRoot.path,listOf("full-source.txt"),complete) {_,_ ->
+        check(ssh.downloadFile(newTerminal,shellRoot,listOf("full-source.txt"),complete) {_,_ ->
             error("A stale PTY must not submit a download")
         }==null)
-        checkNotNull(ssh.downloadFile(tuiTerminal,shellRoot.path,listOf("full-source.txt"),complete) {_,result ->
+        checkNotNull(ssh.downloadFile(tuiTerminal,shellRoot,listOf("full-source.txt"),complete) {_,result ->
             downloads.add(result)
         })
         val expectedBytes=("\uFEFF" + "UTF-8 ✓ line\r\n".repeat(12_000) + "tail\r").toByteArray()
@@ -283,32 +275,32 @@ fun main() {
         check(complete.readBytes().contentEquals(expectedBytes))
         check(complete.delete())
         val escape=File.createTempFile("reject-link",".tmp",File("."))
-        checkNotNull(ssh.downloadFile(tuiTerminal,shellRoot.path,listOf("escape-link"),escape) {_,result ->
+        checkNotNull(ssh.downloadFile(tuiTerminal,shellRoot,listOf("escape-link"),escape) {_,result ->
             downloads.add(result)
         })
         check(downloads.poll(10,TimeUnit.SECONDS) is SftpDownload.Failure && !escape.exists())
         check(ssh.terminalIdentity()===tuiTerminal)
         val binaryName="capture.bin"
-        checkNotNull(ssh.readFiles(tuiTerminal,shellRoot.path,listOf(binaryName),true,true) {_,result ->
+        checkNotNull(ssh.readFiles(tuiTerminal,shellRoot,listOf(binaryName),true,true) {_,result ->
             sftpResults.add(result)
         })
         check(sftpResult()===SftpRead.Unrenderable)
-        checkNotNull(ssh.readFiles(tuiTerminal,shellRoot.path,listOf("missing.bin"),true,true) {_,result ->
+        checkNotNull(ssh.readFiles(tuiTerminal,shellRoot,listOf("missing.bin"),true,true) {_,result ->
             sftpResults.add(result)
         })
         check(sftpResult() is SftpRead.Failure)
         val binary=File.createTempFile("binary-exact",".tmp",File("."))
-        check(ssh.downloadFile(newTerminal,shellRoot.path,listOf(binaryName),binary) {_,_ ->
+        check(ssh.downloadFile(newTerminal,shellRoot,listOf(binaryName),binary) {_,_ ->
             error("A stale PTY must not submit a binary download")
         }==null)
-        checkNotNull(ssh.downloadFile(tuiTerminal,shellRoot.path,listOf(binaryName),binary) {_,result ->
+        checkNotNull(ssh.downloadFile(tuiTerminal,shellRoot,listOf(binaryName),binary) {_,result ->
             downloads.add(result)
         })
         val expectedBinary=ByteArray(256*900) { it.toByte() }
         check(downloads.poll(10,TimeUnit.SECONDS)==SftpDownload.Success(expectedBinary.size.toLong()))
         check(binary.readBytes().contentEquals(expectedBinary) && binary.delete())
         val partial=File.createTempFile("binary-cancel",".tmp",File("."))
-        val cancelRequest=checkNotNull(ssh.downloadFile(tuiTerminal,shellRoot.path,listOf("slow.bin"),partial) {_,result ->
+        val cancelRequest=checkNotNull(ssh.downloadFile(tuiTerminal,shellRoot,listOf("slow.bin"),partial) {_,result ->
             downloads.add(result)
         })
         val stageDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(7)
@@ -322,11 +314,11 @@ fun main() {
         val uploads=LinkedBlockingQueue<SftpUpload>()
         val payload=ByteArray(256*1024) {it.toByte()}
         val filename="payload [1]*?.bin"
-        check(ssh.uploadFile(newTerminal,shellRoot.path,emptyList(),filename,{error("stale source opened")}) {_,_ ->
+        check(ssh.uploadFile(newTerminal,shellRoot,emptyList(),filename,{error("stale source opened")}) {_,_ ->
             error("Stale PTY cannot upload")
         }==null)
         fun upload(name:String,source:()->java.io.InputStream) {
-            checkNotNull(ssh.uploadFile(tuiTerminal,shellRoot.path,emptyList(),name,source) {_,result -> uploads.add(result)})
+            checkNotNull(ssh.uploadFile(tuiTerminal,shellRoot,emptyList(),name,source) {_,result -> uploads.add(result)})
         }
         upload(filename){payload.inputStream()}
         val uploadResult=uploads.poll(10,TimeUnit.SECONDS)
@@ -338,7 +330,7 @@ fun main() {
         val uploadOpened=java.util.concurrent.CountDownLatch(1)
         val releaseUpload=java.util.concurrent.CountDownLatch(1)
         val waitedOnce=java.util.concurrent.atomic.AtomicBoolean()
-        val canceledUpload=checkNotNull(ssh.uploadFile(tuiTerminal,shellRoot.path,emptyList(),"cancel-upload.bin",{
+        val canceledUpload=checkNotNull(ssh.uploadFile(tuiTerminal,shellRoot,emptyList(),"cancel-upload.bin",{
             object : java.io.ByteArrayInputStream(payload) {
                 override fun read(bytes:ByteArray,offset:Int,length:Int):Int {
                     if(waitedOnce.compareAndSet(false,true)) {
@@ -356,11 +348,11 @@ fun main() {
         println("Upload verified with literal glob name, exact 262144 bytes, collision race and temporary cleanup.")
         val deletions=LinkedBlockingQueue<SftpDelete>()
         val literalDelete="delete [1]*?.bin"
-        check(ssh.deleteFile(newTerminal,shellRoot.path,emptyList(),literalDelete) {_,_ ->
+        check(ssh.deleteFile(newTerminal,shellRoot,emptyList(),literalDelete) {_,_ ->
             error("Stale PTY cannot delete")
         }==null)
         fun remove(name:String, identity:SftpFileIdentity?=null,directory:Boolean=false):SftpDelete {
-            checkNotNull(ssh.deleteFile(tuiTerminal,shellRoot.path,emptyList(),name,identity,directory) {_,result ->
+            checkNotNull(ssh.deleteFile(tuiTerminal,shellRoot,emptyList(),name,identity,directory) {_,result ->
                 deletions.add(result)
             })
             return checkNotNull(deletions.poll(10,TimeUnit.SECONDS))
@@ -385,14 +377,14 @@ fun main() {
         println("Delete verified: literal regular file only, literal empty directory only, nonempty and link refused, ambiguous outcome not retried.")
         val mkdirs=LinkedBlockingQueue<SftpMkdir>()
         val literalFolder="""new [1]*? \ folder"""
-        check(ssh.createFolder(newTerminal,shellRoot.path,emptyList(),literalFolder) {_,_ ->
+        check(ssh.createFolder(newTerminal,shellRoot,emptyList(),literalFolder) {_,_ ->
             error("Stale PTY cannot create a folder")
         }==null)
-        check(ssh.createFolder(tuiTerminal,shellRoot.path,emptyList(),"../escape") {_,_ ->
+        check(ssh.createFolder(tuiTerminal,shellRoot,emptyList(),"../escape") {_,_ ->
             error("Multi-component folder name must not reach SFTP")
         }==null)
         fun mkdir(parts:List<String>,name:String):SftpMkdir {
-            checkNotNull(ssh.createFolder(tuiTerminal,shellRoot.path,parts,name) {_,result -> mkdirs.add(result)})
+            checkNotNull(ssh.createFolder(tuiTerminal,shellRoot,parts,name) {_,result -> mkdirs.add(result)})
             return checkNotNull(mkdirs.poll(10,TimeUnit.SECONDS))
         }
         check(mkdir(listOf("keep-folder"),literalFolder)===SftpMkdir.Success)
@@ -425,7 +417,7 @@ fun main() {
         check(rosterReply.id == roster && rosterReply.exitStatus == 0 && ssh.isCurrent(idle))
         check(CoreSessions.parse(rosterReply.stdout.toString(Charsets.UTF_8)).single().address == selected)
         check(ssh.hasIdleTransport() && ssh.terminalIdentity() == null)
-        val first = checkNotNull(ssh.switchPty(AgentBackend.CORE.switchCommand(selected,null)))
+        val first = checkNotNull(ssh.switchPty(AgentBackend.CORE.attachCommand(selected,null)))
         check(event() == SshSession.Event.OperationSwitched(first))
         check(ssh.isCurrent(idle) && !ssh.hasIdleTransport() && ssh.terminalIdentity() != null)
         expectText("first pane on existing transport")
@@ -438,7 +430,7 @@ fun main() {
         val updated=event() as SshSession.Event.OperationList
         check(updated.id==afterClose && updated.exitStatus==0)
         check(CoreSessions.parse(updated.stdout.toString(Charsets.UTF_8)).single().address=="box/t3")
-        val afterSwitch=checkNotNull(ssh.switchPty(AgentBackend.CORE.switchCommand("box/t3",null)))
+        val afterSwitch=checkNotNull(ssh.switchPty(AgentBackend.CORE.attachCommand("box/t3",null)))
         check(event() == SshSession.Event.OperationSwitched(afterSwitch))
         check(ssh.isCurrent(idle) && ssh.terminalIdentity()!==firstIdentity)
         expectText("second pane after exit")

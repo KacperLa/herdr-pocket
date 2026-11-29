@@ -1,0 +1,62 @@
+package dev.kaspy.herdr
+
+import org.json.JSONObject
+
+private const val MAX_REPLY_ROW=48000
+
+/** Combine chunks within the same user turn, without consuming tool, approval, or image rows. */
+internal fun appendLucidHistory(history:MutableList<JSONObject>,row:JSONObject) {
+    if(row.optString("type")=="done") {
+        if(row.optString("reason")=="end_turn") moveFinishedReplyAfterProgress(history)
+        history.add(row)
+        return
+    }
+    if(row.optString("type")!="text") {
+        if(row.optString("type")!="progress" || row.optString("title").isNotBlank() || row.optString("status").isNotBlank())
+            history.add(row)
+        return
+    }
+    val next=row.optString("text")
+    if(next.isEmpty()) return
+    var precedingText=-1
+    for(index in history.indices.reversed()) {
+        val event=history[index]
+        when(event.optString("type")) {
+            "user" -> break
+            // A graceful completion can race the final text chunk. A failed or
+            // cancelled turn is not eligible for an appended fragment.
+            "done" -> if(event.optString("reason")!="end_turn") break
+            "text" -> {precedingText=index;break}
+        }
+    }
+    if(precedingText<0) {
+        history.add(row)
+        return
+    }
+    val previous=history[precedingText]
+    val text=previous.optString("text")
+    if(text.length+next.length<=MAX_REPLY_ROW) {
+        history[precedingText]=JSONObject().put("type","text").put("seq",previous.optLong("seq"))
+            .put("text",text+next).put("continuesReply",previous.optBoolean("continuesReply"))
+    } else {
+        // Keep very long replies bounded per row, but don't label the continuation as another agent.
+        history.add(JSONObject(row.toString()).put("continuesReply",true))
+    }
+}
+
+
+// Leave progress, plans, images, and approval rows in their original order.
+// At a successful end, place the completed reply after those status events.
+private fun moveFinishedReplyAfterProgress(history:MutableList<JSONObject>) {
+    val replyIndices=mutableListOf<Int>()
+    for(index in history.indices.reversed()) {
+        when(history[index].optString("type")) {
+            "user","done" -> break
+            "text" -> replyIndices.add(index)
+        }
+    }
+    if(replyIndices.isEmpty() || replyIndices.withIndex().all {(i,index)->index==history.lastIndex-i}) return
+    val replies=replyIndices.map {history[it]}.asReversed()
+    replyIndices.forEach {history.removeAt(it)}
+    history.addAll(replies)
+}

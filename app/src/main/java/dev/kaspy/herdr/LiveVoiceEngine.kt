@@ -1,7 +1,7 @@
 package dev.kaspy.herdr
 
 import android.annotation.SuppressLint
-import android.media.AudioManager
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
@@ -21,13 +21,14 @@ import kotlin.math.sqrt
 internal class LiveVoiceEngine(
     private val endpoint:String,
     bearer:String,
+    context:Context,
     private val profile:LiveVoiceProfile,
-    private val requireReview:Boolean,
     private val onState:(LiveVoiceState)->Unit,
     private val onError:(String)->Unit,
     private val onLevel:(Float)->Unit={},
     private val onEvent:(LiveVoiceProtocol.Event)->Unit={},
     private val onDiagnostic:(LiveDiagnostics.Event)->Unit={},
+    private val onOutputs:(LiveVoiceOutputs)->Unit={},
     private val onWarning:(LiveVoiceProtocol.VoiceFault)->Unit={},
 ):AutoCloseable {
     private val key=AtomicReference<String?>(bearer)
@@ -42,7 +43,8 @@ internal class LiveVoiceEngine(
     private val socket=LiveVoiceSocket()
     private val chunks=LiveAudioQueue()
     private val audioGate=Any()
-    private var speakerRoute:LiveVoiceSpeakerRoute?=null
+    private val audioRoute=LiveVoiceAudioRoute(context,audioGate,onOutputs)
+    private val micGate=LiveVoiceMicGate()
     private val capture=AtomicReference<AudioRecord?>()
     private val playback=AtomicReference<AudioTrack?>()
     private val playing=AtomicBoolean()
@@ -62,7 +64,7 @@ internal class LiveVoiceEngine(
             val token=key.getAndSet(null)?.takeIf {LiveVoiceProtocol.validCredential(profile,it)} ?: throw Setup("Check the Live Voice credential in Settings.")
             if(closed.get()) return
             socket.connect(address,token)
-            socket.text(LiveVoiceProtocol.start(profile,requireReview))
+            socket.text(LiveVoiceProtocol.start(profile))
             var sessionStarted=false
             val initialDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(20)
             while(!closed.get()) {
@@ -75,7 +77,11 @@ internal class LiveVoiceEngine(
                     LiveVoiceProtocol.Event.Started -> {
                         if(sessionStarted) throw IOException()
                         sessionStarted=true
-                        ready.set(true)
+                        synchronized(audioGate) {
+                            if(closed.get() || finishing.get()) return
+                            audioRoute.start()
+                            ready.set(true)
+                        }
                         socket.allowSessionIdle()
                         update(LiveVoiceState.LISTENING)
                         if(!closed.get()) {
@@ -135,6 +141,7 @@ internal class LiveVoiceEngine(
         var recorder:AudioRecord?=null
         var echo:AcousticEchoCanceler?=null
         val data=ByteArray(1920)
+        val silence=ByteArray(data.size)
         try {
             if(closed.get()) return
             val rate=LiveVoiceProtocol.SAMPLE_RATE
@@ -155,13 +162,22 @@ internal class LiveVoiceEngine(
                 if(device.recordingState!=AudioRecord.RECORDSTATE_RECORDING) throw IOException()
             }
             while(!closed.get() && !finishing.get()) {
+                val micSnapshot=micGate.snapshot()
                 val count=device.read(data,0,data.size,AudioRecord.READ_BLOCKING)
                 if(closed.get() || finishing.get()) return
                 if(count<0) throw IOException()
                 val pcm=count and -2
                 if(pcm>0) {
-                    if(!playing.get() && !closed.get() && !finishing.get()) onLevel(level(data,pcm))
-                    if(!closed.get() && !finishing.get()) socket.text(LiveVoiceProtocol.audio(data,pcm))
+                    // Decide inside the socket writer so queued frames cannot bypass a mute.
+                    socket.textFrame {
+                        if(closed.get() || finishing.get()) null
+                        else {
+                            val allowed=micGate.allowsAudio(micSnapshot)
+                            if(!playing.get()) onLevel(if(allowed) level(data,pcm) else 0f)
+                            LiveVoiceProtocol.audio(if(allowed) data else silence,pcm)
+                        }
+                    }
+                    data.fill(0,0,count)
                 }
             }
         } catch(_:Exception) {
@@ -294,10 +310,14 @@ internal class LiveVoiceEngine(
         } else throw IOException("Voice session is not active")
     }
 
-    fun setSpeakerphone(audio:AudioManager,enabled:Boolean):Boolean = synchronized(audioGate) {
-        if(!ready.get() || closed.get() || finishing.get()) return@synchronized false
-        val route=speakerRoute ?: LiveVoiceSpeakerRoute(AndroidLiveVoiceSpeakerOutput(audio)).also {speakerRoute=it}
-        route.setEnabled(enabled)
+    fun chooseOutput(id:Int?):Boolean = synchronized(audioGate) {
+        ready.get() && !closed.get() && !finishing.get() && audioRoute.choose(id)
+    }
+
+    fun setMicMuted(muted:Boolean):Boolean {
+        if(!ready.get() || closed.get() || finishing.get()) return false
+        micGate.setMuted(muted)
+        return true
     }
 
     /** User Stop can finalize briefly; stale route/background must use force-close instead. */
@@ -332,7 +352,7 @@ internal class LiveVoiceEngine(
             runCatching {capture.get()?.stop()}
             runCatching {playback.get()?.pause()}
             runCatching {playback.get()?.flush()}
-            speakerRoute?.endCall()
+            audioRoute.end()
         }
     }
 

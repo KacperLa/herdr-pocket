@@ -1,5 +1,6 @@
 package dev.kaspy.herdr
 
+import com.jcraft.jsch.ChannelDirectStreamLocal
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.SftpException
@@ -8,6 +9,9 @@ import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.SocketFactory
 import com.jcraft.jsch.UserInfo
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FilterInputStream
@@ -49,12 +53,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
 
     private data class Size(val columns: Int, val rows: Int, val px: Int, val py: Int)
 
-    /** A bounded one-shot RPC on a non-PTY channel; keep stdin open until its reply arrives. */
-    internal class StdioExchange(val request: ByteArray, val responseSeen: (String) -> Boolean) {
-        init { require(request.size in 1..4096) }
-    }
-
-    private class Operation(val id: Long, val switchSize: Size?, val tui:Boolean, val exchange: StdioExchange?) {
+    private class Operation(val id: Long, val switchSize: Size?, val tui:Boolean) {
         @Volatile var canceled = false
         @Volatile var overflow = false
         private val tuiFrame = if (tui) TuiAttachFrame() else null
@@ -170,6 +169,119 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
             ?.channel?.takeIf { it.isConnected }
     }
 
+    internal fun transportIdentity(): Any? = synchronized(lock) {
+        active?.takeIf {it.setupComplete && !it.ending && it.session?.isConnected==true}
+    }
+
+    internal fun isFilesIdentity(identity:Any):Boolean = synchronized(lock) {
+        active?.let {it.setupComplete && !it.ending && it.session?.isConnected==true &&
+            (it===identity || it.channel===identity)}==true
+    }
+
+    private fun liveLucidAttempt():Attempt? = synchronized(lock) {
+        active?.takeIf {it.setupComplete && !it.ending && it.session?.isConnected==true}
+    }
+
+    /** Captures the pinned transport and an exact socket already associated with a Herdr pane. */
+    internal fun lucidTunnel(endpoint:LucidAdvertisement): (()->LucidTunnel)? {
+        if(!lucidPaneId.matches(endpoint.paneId) || !endpoint.socketPath.contains("/.lucid-pocket/")) return null
+        val attempt=liveLucidAttempt() ?: return null
+        return {openLucidSocket(attempt,endpoint.socketPath,3000,graceful=true)}
+    }
+
+    private fun openLucidSocket(attempt:Attempt,path:String,connectMs:Int,graceful:Boolean):LucidTunnel {
+        val channel=synchronized(lock) {
+            val session=attempt.session ?: throw IOException("SSH transport closed")
+            check(active===attempt && !attempt.ending && session.isConnected) {"SSH transport changed"}
+            session.openChannel("direct-streamlocal@openssh.com") as ChannelDirectStreamLocal
+        }
+        try {
+            channel.socketPath=path
+            val input=channel.inputStream
+            val output=channel.outputStream
+            channel.connect(connectMs)
+            check(liveLucidAttempt()===attempt && channel.isConnected) {"Lucid socket is not connected"}
+            return LucidTunnel(input,output) {
+                if(!graceful) channel.disconnect()
+                else runCatching {deadline.execute {
+                    runCatching {output.close()}
+                    runCatching {deadline.schedule({channel.disconnect()},500,TimeUnit.MILLISECONDS)}
+                        .onFailure {channel.disconnect()}
+                }}.onFailure {channel.disconnect()}
+            }
+        } catch(error:Exception) {
+            channel.disconnect()
+            throw error
+        }
+    }
+
+    internal suspend fun lucidList(transport:Any):LucidDiscovery {
+        val attempt=liveLucidAttempt()?.takeIf {it===transport} ?: return LucidDiscovery.Unavailable
+        return try {
+            val paths=withContext(Dispatchers.IO) {lucidSocketCandidates(attempt)}
+            val indexed=paths.mapNotNull {path -> lucidIndexedSocketKey(path)?.let {it to path}}
+                .groupBy({it.first},{it.second})
+            LucidDiscovery.Complete(indexed=indexed)
+        } catch(error:CancellationException) {
+            throw error
+        } catch(_:Exception) {
+            LucidDiscovery.Unavailable
+        }
+    }
+
+    internal suspend fun verifyLucidSocket(
+        transport:Any,path:String,session:String?,paneId:String,
+    ):LucidPaneResolution = withContext(Dispatchers.IO) {
+        val attempt=liveLucidAttempt()?.takeIf {it===transport} ?: return@withContext LucidPaneResolution.Retry
+        if(lucidIndexedSocketKey(path)!=lucidPaneIndex(session,paneId)) return@withContext LucidPaneResolution.Retry
+        val match=runCatching {describeLucidSocket(attempt,path)}.getOrNull()
+            ?.takeIf {it.paneId==paneId && it.herdrSession==(session ?: "default") && liveLucidAttempt()===attempt}
+        match?.let(LucidPaneResolution::Chat) ?: LucidPaneResolution.Retry
+    }
+
+    private fun describeLucidSocket(attempt:Attempt,path:String):LucidAdvertisement =
+        openLucidSocket(attempt,path,750,graceful=false).use {socket ->
+            val timeout=deadline.schedule({socket.close()},900,TimeUnit.MILLISECONDS)
+            try {
+                socket.output.write("{\"op\":\"describe\",\"version\":1}\n".toByteArray(Charsets.UTF_8))
+                socket.output.flush()
+                val row=readLucidRecord(socket.input,LUCID_DESCRIPTION_MAX_BYTES)
+                checkNotNull(row?.let {parseLucidDescription(it,path)}) {"Invalid Lucid description"}
+            } finally {timeout.cancel(false)}
+        }
+
+    private fun lucidSocketCandidates(attempt:Attempt):List<String> {
+        val sftp=synchronized(lock) {
+            check(liveLucidAttempt()===attempt)
+            attempt.session?.openChannel("sftp") as ChannelSftp
+        }
+        try {
+            sftp.connect(2000)
+            val timeout=deadline.schedule({sftp.disconnect()},2000,TimeUnit.MILLISECONDS)
+            try {
+                val home=sftp.home
+                val dir=checkNotNull(lucidRegistryDir(home))
+                val info=try {sftp.lstat(dir)} catch(error:SftpException) {
+                    if(error.id==ChannelSftp.SSH_FX_NO_SUCH_FILE) return emptyList()
+                    throw error
+                }
+                check(info.isDir && !info.isLink && (info.permissions and 511)==448) // 0700
+                var entries=0
+                val candidates=mutableListOf<String>()
+                sftp.ls(dir) { item ->
+                    entries++
+                    val attrs=item.attrs
+                    if(attrs.isSock && !attrs.isLink && attrs.getUId()==info.getUId() && (attrs.permissions and 511)==384) { // 0600
+                        lucidSocketPath(home,item.filename)?.let(candidates::add)
+                    }
+                    if(entries>1024 || candidates.size>128) ChannelSftp.LsEntrySelector.BREAK else ChannelSftp.LsEntrySelector.CONTINUE
+                }
+                check(entries<=1024 && candidates.size<=128)
+                return candidates.sorted()
+            } finally {timeout.cancel(false)}
+        } finally {sftp.disconnect()}
+    }
+
     fun send(bytes: ByteArray): Boolean = enqueueInput(null, bytes)
 
     fun sendToTerminal(identity: Any, bytes: ByteArray): Boolean = enqueueInput(identity, bytes)
@@ -252,11 +364,11 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
         onResult: (FileRequest, SftpRead) -> Unit,
     ): FileRequest? {
         val attempt = synchronized(lock) {
-            active?.takeIf { it.setupComplete && !it.ending && it.channel === pty && it.session?.isConnected == true }
+            active?.takeIf { it.setupComplete && !it.ending && (it.channel===pty || it===pty) && it.session?.isConnected == true }
         } ?: return null
         val request = FileRequest()
         val finished = java.util.concurrent.atomic.AtomicBoolean()
-        fun current() = synchronized(lock) { active === attempt && !attempt.ending && attempt.channel === pty }
+        fun current() = synchronized(lock) { active === attempt && !attempt.ending && (attempt.channel===pty || attempt===pty) }
         return try {
             val timeout = deadline.schedule({
                 if (finished.compareAndSet(false, true)) {
@@ -301,12 +413,12 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
         onResult: (FileRequest, SftpDownload) -> Unit,
     ): FileRequest? {
         val attempt = synchronized(lock) {
-            active?.takeIf { it.setupComplete && !it.ending && it.channel === pty && it.session?.isConnected == true }
+            active?.takeIf { it.setupComplete && !it.ending && (it.channel===pty || it===pty) && it.session?.isConnected == true }
         } ?: return null
         val path = parts.toList()
         val request = FileRequest { destination.delete() }
         val finished = java.util.concurrent.atomic.AtomicBoolean()
-        fun current() = synchronized(lock) { active === attempt && !attempt.ending && attempt.channel === pty }
+        fun current() = synchronized(lock) { active === attempt && !attempt.ending && (attempt.channel===pty || attempt===pty) }
         return try {
             val timeout = deadline.schedule({
                 if (finished.compareAndSet(false, true)) {
@@ -360,12 +472,12 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
     ):FileRequest? {
         if(!AgentFiles.entryName(name)) return null
         val attempt=synchronized(lock) {
-            active?.takeIf {it.setupComplete && !it.ending && it.channel===pty && it.session?.isConnected==true}
+            active?.takeIf {it.setupComplete && !it.ending && (it.channel===pty || it===pty) && it.session?.isConnected==true}
         } ?: return null
         val path=folderParts.toList()
         val request=FileRequest()
         val reported=java.util.concurrent.atomic.AtomicBoolean()
-        fun current()=synchronized(lock) {active===attempt && !attempt.ending && attempt.channel===pty}
+        fun current()=synchronized(lock) {active===attempt && !attempt.ending && (attempt.channel===pty || attempt===pty)}
         return try {
             val timeout=deadline.schedule({
                 if(!request.canceled && reported.compareAndSet(false,true)) {
@@ -434,13 +546,13 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
     ):FileRequest? {
         if(!AgentFiles.entryName(name)) return null
         val attempt=synchronized(lock) {
-            active?.takeIf {it.setupComplete && !it.ending && it.channel===pty && it.session?.isConnected==true}
+            active?.takeIf {it.setupComplete && !it.ending && (it.channel===pty || it===pty) && it.session?.isConnected==true}
         } ?: return null
         val path=folderParts.toList()
         val request=FileRequest()
         val reported=java.util.concurrent.atomic.AtomicBoolean()
         val removeSent=java.util.concurrent.atomic.AtomicBoolean()
-        fun current()=synchronized(lock) {active===attempt && !attempt.ending && attempt.channel===pty}
+        fun current()=synchronized(lock) {active===attempt && !attempt.ending && (attempt.channel===pty || attempt===pty)}
         val kind=if(directory) "folder" else "file"
         fun ambiguous()=SftpDelete.Failure("Could not confirm whether the $kind was deleted. Refresh the folder before trying again.")
         return try {
@@ -494,13 +606,13 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
     ):FileRequest? {
         if(!AgentFiles.newFolderName(name)) return null
         val attempt=synchronized(lock) {
-            active?.takeIf {it.setupComplete && !it.ending && it.channel===pty && it.session?.isConnected==true}
+            active?.takeIf {it.setupComplete && !it.ending && (it.channel===pty || it===pty) && it.session?.isConnected==true}
         } ?: return null
         val path=folderParts.toList()
         val request=FileRequest()
         val reported=java.util.concurrent.atomic.AtomicBoolean()
         val requestStarted=java.util.concurrent.atomic.AtomicBoolean()
-        fun current()=synchronized(lock) {active===attempt && !attempt.ending && attempt.channel===pty}
+        fun current()=synchronized(lock) {active===attempt && !attempt.ending && (attempt.channel===pty || attempt===pty)}
         fun ambiguous()=SftpMkdir.Failure("Could not confirm whether the folder was created. Refresh the folder before trying again.")
         return try {
             val timeout=deadline.schedule({
@@ -550,9 +662,6 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
     /** List on a separate non-PTY channel without interrupting current terminal I/O. */
     fun listOnTransport(command: String): Long? = startOperation(command, null)
 
-    internal fun exchangeOnTransport(command: String, exchange: StdioExchange): Long? =
-        startOperation(command, null, exchange = exchange)
-
     /** Stage a new PTY; the current PTY remains active until the replacement commits. */
     fun switchPty(command: String, columns: Int = 80, rows: Int = 24, tui:Boolean=false): Long? =
         startOperation(command, size(columns, rows, 0, 0), tui)
@@ -565,7 +674,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
         true
     }
 
-    private fun startOperation(command: String, switchSize: Size?, tui:Boolean=false, exchange: StdioExchange?=null): Long? {
+    private fun startOperation(command: String, switchSize: Size?, tui:Boolean=false): Long? {
         require(command.isNotBlank() && '\u0000' !in command) { "A terminal command is required." }
         return synchronized(lock) {
             val attempt = active ?: return@synchronized null
@@ -575,7 +684,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
             if (permanentlyClosed || !attempt.setupComplete || attempt.ending ||
                 attempt.operation != null || !session.isConnected || (!idle && !livePty)
             ) return@synchronized null
-            val operation = Operation(++nextOperation, switchSize, tui, exchange)
+            val operation = Operation(++nextOperation, switchSize, tui)
             attempt.operation = operation
             operations.execute { runOperation(attempt, session, operation, command) }
             operation.id
@@ -603,39 +712,17 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                 channel.setPtyType("xterm-256color", switchSize.columns, switchSize.rows, switchSize.px, switchSize.py)
             }
             channel.setCommand(command)
-            val stdin = if (switchSize != null || operation.exchange != null) channel.outputStream else null
+            val stdin = if (switchSize != null) channel.outputStream else null
             channel.setOutputStream(operationSink(attempt, operation, channel, false))
             channel.setErrStream(operationSink(attempt, operation, channel, true))
             channel.connect(CONNECT_MS)
             if (switchSize == null) {
-                val exchange = operation.exchange
-                if (exchange != null && operationActive(attempt, operation)) {
-                    checkNotNull(stdin).write(exchange.request)
-                    stdin.flush()
-                }
-                val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(if (exchange == null) NON_PTY_DEADLINE_SECONDS else 8L)
-                var matched = false
-                var examined = 0
-                while (operationActive(attempt, operation) && !operation.overflow && System.nanoTime() < end) {
-                    if (exchange != null) {
-                        val now = operation.stdout.size()
-                        if (now != examined) {
-                            val snapshot = operation.stdout.toByteArray()
-                            examined = snapshot.size
-                            if (exchange.responseSeen(snapshot.toString(Charsets.UTF_8))) {
-                                matched = true
-                                break
-                            }
-                        }
-                    }
-                    if (channel.isClosed) break
-                    Thread.sleep(25)
-                }
+                val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(NON_PTY_DEADLINE_SECONDS)
+                while (operationActive(attempt, operation) && !operation.overflow && !channel.isClosed &&
+                    System.nanoTime() < end) Thread.sleep(25)
                 result = synchronized(attempt.outputOrder) {
                     when {
                         operation.overflow -> Event.OperationFailed(operation.id, "Session list exceeds 1 MiB.")
-                        matched -> Event.OperationList(operation.id, operation.stdout.toByteArray(), ByteArray(0), 0)
-                        exchange != null -> Event.OperationFailed(operation.id, "The read-only host RPC did not return a complete reply.")
                         !channel.isClosed -> Event.OperationFailed(operation.id, "Session list did not finish within 30 seconds.")
                         else -> Event.OperationList(operation.id, operation.stdout.toByteArray(),
                             operation.stderr.toByteArray(), channel.exitStatus.takeIf { it >= 0 })

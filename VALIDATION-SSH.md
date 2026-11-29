@@ -42,6 +42,11 @@ Assertions:
   during a stalled handshake is rejected; cancellation closes its socket and
   makes the old event generation stale. A forced socket drop emits TransportLost,
   while an SSH channel-only close without exit status emits ordinary Closed.
+- A Herdr TUI direct attach carries the 0.9.5 floor in the same `/bin/sh -c`
+  script, before the `exec`: the fixture asserts the `--version` call and the
+  refusal marker are present and that the attach operand stays the final line.
+  It never evaluates the script, so the version comparison itself is covered by
+  JVM tests with a fixture executable.
 - On one authenticated SSH transport the fixture lists agents while the old
   PTY still accepts input, rejects a candidate and keeps the old terminal,
   then cancels a pending list without closing that terminal. A successful
