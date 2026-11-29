@@ -29,6 +29,12 @@ def assert_resolved_command(events, suffix):
         assert len(calls)==5, calls
         for line, cli in zip(calls, ('api snapshot','agent list','pane list','tab list','workspace list')):
             assert ('"$herdr_bin" --session ' + "'office' " + cli) in " ".join(line.split()), calls
+    elif suffix in (TUI_BUSY_SUFFIX, TUI_FAST_SUFFIX):
+        # The version floor must run in this same shell, before Herdr can start.
+        joined=" ".join(" ".join(line.split()) for line in script_lines)
+        assert '"$herdr_bin" --version' in joined, script_lines
+        assert 'HERDR_POCKET_UNSUPPORTED_DIRECT_ATTACH' in joined, script_lines
+        assert script_lines[-1]==suffix, script_lines
     else:
         assert script_lines[-1]==suffix, script_lines
 

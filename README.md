@@ -36,13 +36,15 @@ Get the signed ARM64 APK from [GitHub Releases](https://github.com/KacperLa/herd
 | Feature | What you need |
 | --- | --- |
 | Android app | Android 14 or later, on an ARM64 device |
-| Herdr TUI | Linux or macOS over SSH. Herdr TUI 0.9.5 or later; Pocket uses direct attach and does not fall back to older attach or creation paths. |
+| Herdr TUI | Linux or macOS over SSH. Herdr TUI 0.9.5 or later; Pocket checks the version before each direct attach and does not fall back to older attach or creation paths. |
 | Files | SFTP on the SSH account. Pocket opens the folder Herdr reports for that terminal, or its start folder when no live path is available. |
 | Agent alerts | Herdr's event stream, SSH Unix-socket forwarding, and Android notification permission. Reopen Pocket after reboot to reconnect; offline events aren't replayed. |
 | Dictation | An Android on-device speech recognizer that accepts recorded audio. |
 | Herdr Core | A separate connection mode using [`hc`](https://github.com/herdrdev/herdr-core). It does not share the TUI roster or offer TUI file browsing and alerts. |
 
 Direct TUI attach does not forward Kitty images. If a direct terminal already has an attached client, Pocket does not take it over. For hosts without compatible direct attach, you can run the full TUI with an attach-only custom command under **Advanced options**.
+
+Pocket runs `herdr --version` in the attach command and refuses a host older than 0.9.5 before Herdr starts, so your current terminal keeps running and Pocket shows an upgrade message. Listing has no version gate; an unsupported host reports its own list and attach errors.
 
 ### Saved SSH connections
 

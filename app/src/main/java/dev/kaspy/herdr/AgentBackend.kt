@@ -45,6 +45,34 @@ internal object TuiAgents {
         fi
     """.trimIndent()
 
+    // The frame matcher only proves that a repaint arrived; it is not a capability
+    // check. This runs in the attach shell itself, so it costs no extra SSH channel
+    // and also covers an attach on a fresh transport before any roster was read.
+    private val minimumVersion = """
+        pocket_version=${'$'}("${'$'}herdr_bin" --version 2>/dev/null) || pocket_version=
+        pocket_version=${'$'}{pocket_version#herdr }
+        pocket_version=${'$'}{pocket_version%%[-+]*}
+        pocket_ok=no
+        case "${'$'}pocket_version" in
+            ''|.*|*.|*..*|*.*.*.*|*[!0-9.]*) ;;
+            *.*.*)
+                pocket_major=${'$'}{pocket_version%%.*}
+                pocket_tail=${'$'}{pocket_version#*.}
+                pocket_minor=${'$'}{pocket_tail%%.*}
+                pocket_patch=${'$'}{pocket_tail#*.}
+                if [ "${'$'}pocket_major" -gt 0 ] ||
+                    { [ "${'$'}pocket_major" -eq 0 ] && [ "${'$'}pocket_minor" -gt 9 ]; } ||
+                    { [ "${'$'}pocket_major" -eq 0 ] && [ "${'$'}pocket_minor" -eq 9 ] &&
+                        [ "${'$'}pocket_patch" -ge 5 ]; }; then
+                    pocket_ok=yes
+                fi ;;
+        esac
+        if [ "${'$'}pocket_ok" = no ]; then
+            printf '%s\n' 'HERDR_POCKET_UNSUPPORTED_DIRECT_ATTACH' >&2
+            exit 78
+        fi
+    """.trimIndent()
+
     fun parseSession(value:String):String? = value.trim().takeIf {
         it.matches(Regex("[A-Za-z0-9._-]{1,64}")) && it!="." && it!=".." && !it.startsWith('-')
     }
@@ -71,7 +99,7 @@ internal object TuiAgents {
         require(terminalId.matches(address))
         // Stable CLI takes the non-option terminal ID as its first operand; it rejects "--".
         // No --takeover: the existing viewer must retain ownership.
-        return resolve("terminal attach " + quote(address),session)
+        return resolve("terminal attach " + quote(address),session,minimumVersion)
     }
 
     fun parse(json:String):List<CoreSession> {
@@ -328,6 +356,8 @@ internal object TuiAgents {
     fun attachFailure(stderr:ByteArray):String? {
         val details=stderr.toString(Charsets.UTF_8).lowercase()
         return when {
+            "herdr_pocket_unsupported_direct_attach" in details ->
+                "Pocket could not verify Herdr 0.9.5 or later on this host. Update Herdr there, or use the full TUI via Advanced options."
             "already has an attached client" in details || "already has a controller" in details ->
                 "Another direct client controls this Herdr terminal. Disconnect it there, then retry. No takeover was attempted."
             "server_not_running" in details || "no running herdr server" in details ->
@@ -343,9 +373,10 @@ internal object TuiAgents {
     private fun sessionSelector(session:String?) =
         session?.let { require(parseSession(it)==it); "--session " + quote(it) + " " }.orEmpty()
 
-    internal fun resolve(args:String,session:String?):String {
+    internal fun resolve(args:String,session:String?,check:String?=null):String {
         val select=sessionSelector(session)
-        return "/bin/sh -c " + quote(resolver + "\nexec \"\$herdr_bin\" " + select + args)
+        val prelude=check?.let { "$it\n" }.orEmpty()
+        return "/bin/sh -c " + quote(resolver + "\n" + prelude + "exec \"\$herdr_bin\" " + select + args)
     }
     internal fun quote(value:String):String = "'" + value.replace("'", "'\\''") + "'"
 }

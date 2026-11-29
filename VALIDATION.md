@@ -266,5 +266,28 @@ frame still clears even when the pane content is unchanged.
 JVM unit tests and the loopback SSH fixture passed, including the attach and
 creation argv, the Files root fallback, and Core classification for known and
 unknown program names. Not tested on a device or a real host: direct attach and
-shell creation against 0.9.5+ (the removed version gate used to fail closed),
+shell creation against 0.9.5+ (Beta 35 restores the attach version gate),
 and how a real Core host reports agents that never send a status.
+
+### Beta 35: Attach boundary and repaint parser tests
+
+The looser first-frame matcher is not a capability check, so direct attach keeps a
+hard 0.9.5 boundary: the attach shell runs `herdr --version` once, and a version
+below the floor exits 78 before Herdr is started. That keeps the old PTY and its
+owner untouched and shows an upgrade message. Because the check lives in the
+attach shell, it also runs after a transport reconnect, before any roster is read.
+It is one extra `fork`/`exec` inside the existing command; no extra SSH channel is
+opened. A host that prints something other than `herdr N.N.N` is refused.
+
+The refusal arrives on the merged PTY stream, so the existing stderr match shows
+the upgrade message and returns immediately once the channel closes. Attach
+readiness now only matches the clear-then-complete repaint; each negative repaint
+case uses its own parser in the unit tests.
+
+Still open on a real Herdr 0.9.5 host and an ARM64 handset:
+
+1. Switch from one live agent to another and confirm the new terminal takes input.
+2. Attach to a pane that already has an attached client, confirm Pocket does not
+   take it over, and confirm the original pane still accepts input afterwards.
+3. Attach to a host running an older Herdr and confirm Pocket refuses before
+   Herdr starts, keeps the current terminal usable, and shows the upgrade message.

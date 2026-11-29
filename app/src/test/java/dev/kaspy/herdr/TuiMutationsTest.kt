@@ -100,7 +100,7 @@ class TuiMutationsTest {
         try {
             val cli=root.resolve(".local/bin/herdr")
             checkNotNull(cli.parentFile).mkdirs()
-            cli.writeText("#!/bin/sh\nprintf '%s\\n' \"\$@\"\n")
+            cli.writeText("#!/bin/sh\nif [ \"\$1\" = '--version' ]; then printf '%s\\n' 'herdr 0.9.5'; else printf '%s\\n' \"\$@\"; fi\n")
             assertTrue(cli.setExecutable(true))
             fun run(cmd:String):List<String> {
                 val p=ProcessBuilder("/bin/sh","-c",cmd).redirectErrorStream(true)
