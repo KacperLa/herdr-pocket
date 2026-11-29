@@ -99,7 +99,7 @@ internal object TuiMutations {
 
     fun renameRejection(vararg responses:String):String? {
         val codes=responses.mapNotNull { json ->
-            runCatching { JSONObject(json).optJSONObject("error")?.opt("code") as? String }.getOrNull()
+            runCatching { HerdrEnvelope.error(HerdrEnvelope.parse(json))?.code }.getOrNull()
         }
         return when {
             "agent_name_taken" in codes -> "That agent name is already in use in Herdr."
@@ -123,7 +123,7 @@ internal object TuiMutations {
         TuiAgents.resolve(listOf("tab","create","--workspace",checkedId(workspaceId),"--no-focus"),session)
 
     fun workspaceChoices(json:String):List<TuiWorkspaceChoice> = runCatching {
-        val rows=result(json,"session_snapshot")?.optJSONObject("snapshot")?.optJSONArray("workspaces")
+        val rows=HerdrEnvelope.snapshot(HerdrEnvelope.parse(json))?.optJSONArray("workspaces")
             ?: return emptyList()
         require(rows.length()<=4096)
         (0 until rows.length()).mapNotNull { i ->
@@ -158,5 +158,7 @@ internal object TuiMutations {
     }.getOrDefault(false)
 
     private fun checkedId(id:String)=TuiLocation.requireSafe(id)
-    private fun result(json:String,type:String) = JSONObject(json).optJSONObject("result")?.takeIf {it.opt("type")==type}
+    private fun result(json:String,type:String)=runCatching {
+        HerdrEnvelope.result(HerdrEnvelope.parse(json),type)
+    }.getOrNull()
 }

@@ -70,6 +70,11 @@ class AgentFilesTest {
         assertNull(AgentFiles.root(snapshot("""{"terminal_id":"term_a","cwd":"relative"}"""), "term_a"))
     }
 
+    @Test fun ignoresAnErrorReplyAndBareAgentListRoot() {
+        assertNull(AgentFiles.root("""{"error":{"code":"server_not_running","message":"not running"}}""", "term_a"))
+        assertNull(AgentFiles.root("""{"result":{"type":"agent_list","agents":[$first]}}""", "term_a"))
+    }
+
     @Test fun resolvesAgentlessShellFromTheExactPaneAfterCd() {
         val otherFocused="""{"terminal_id":"term_other","cwd":"/other","foreground_cwd":"/other/live","focused":true}"""
         val current=snapshot(first,"$otherFocused,$shell")

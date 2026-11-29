@@ -48,35 +48,34 @@ internal object AgentWatchProtocol {
         return value
     }
 
-    private fun checkedResponse(root:JSONObject,id:String):JSONObject {
+    private fun apiError(error:HerdrError):WatchApiError {
+        // Herdr may serialize an unsupported API enum as invalid_request.
+        // Do not treat unrelated invalid requests or races as upgrade signals.
+        val unknown=Regex("unknown variant `([a-z._]+)`").find(error.message)?.groupValues?.get(1)
+        val missingApi=error.code in setOf("unknown_method","method_not_found") ||
+            error.code=="invalid_request" && (unknown in allowedEvents || unknown in setOf("events.subscribe","session.snapshot"))
+        return WatchApiError(error.code,missingApi)
+    }
+
+    private fun checkedResponse(root:JSONObject,id:String,type:String):JSONObject {
         if(root.opt("id")!=id) throw IOException("Unexpected Herdr response")
-        root.optJSONObject("error")?.let {error ->
-            val code=error.optString("code").take(80)
-            val message=(error.opt("message") as? String)?.take(512).orEmpty()
-            // Herdr may serialize an unsupported API enum as invalid_request.
-            // Do not treat unrelated invalid requests or races as upgrade signals.
-            val unknown=Regex("unknown variant `([a-z._]+)`").find(message)?.groupValues?.get(1)
-            val missingApi=code in setOf("unknown_method","method_not_found") ||
-                code=="invalid_request" && (unknown in allowedEvents || unknown in setOf("events.subscribe","session.snapshot"))
-            throw WatchApiError(code,missingApi)
-        }
-        return root.optJSONObject("result") ?: throw IOException("Missing Herdr result")
+        HerdrEnvelope.error(root)?.let {throw apiError(it)}
+        return HerdrEnvelope.result(root,type) ?: throw IOException("Missing Herdr result")
     }
 
     fun acknowledged(line:String) {
-        if(checkedResponse(JSONObject(line),SUB_ID).opt("type")!="subscription_started")
-            throw IOException("Unexpected subscription result")
+        checkedResponse(JSONObject(line),SUB_ID,"subscription_started")
     }
 
     fun invalidates(line:String):Boolean {
         val root=JSONObject(line)
-        if(root.has("error")) checkedResponse(root,SUB_ID)
+        // An error reply never reaches the result type check.
+        if(root.has("error")) checkedResponse(root,SUB_ID,"")
         return (root.opt("event") in allowedEvents) && root.optJSONObject("data")!=null
     }
 
     fun snapshot(line:String):WatchRoster {
-        val result=checkedResponse(JSONObject(line),LIST_ID)
-        if(result.opt("type")!="session_snapshot") throw IOException("Unexpected snapshot result")
+        val result=checkedResponse(JSONObject(line),LIST_ID,"session_snapshot")
         val objectSnapshot=result.optJSONObject("snapshot") ?: throw IOException("Missing session snapshot")
         val agents=TuiAgents.parse(line).filter {it.isAgent && it.state=="live"}
         val ids=agents.mapNotNull {it.tuiLocation?.paneId}.toSet()

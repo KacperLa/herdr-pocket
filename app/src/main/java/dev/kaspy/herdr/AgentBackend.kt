@@ -99,21 +99,21 @@ internal object TuiAgents {
     }
 
     fun parse(json:String):List<CoreSession> {
-        val root=JSONObject(json)
-        require(!root.has("error")) {"Herdr TUI list failed"}
-        val snapshot=typedResult(root,"session_snapshot")?.optJSONObject("snapshot")
-        val legacy=root.takeIf {it.optBoolean("pocket_legacy",false)}
+        val root=HerdrEnvelope.parse(json)
+        require(HerdrEnvelope.error(root)==null) {"Herdr TUI list failed"}
+        val snapshot=HerdrEnvelope.snapshot(root)
+        val legacy=HerdrEnvelope.legacyRoot(root)
         val agents = when {
             snapshot!=null -> snapshot.getJSONArray("agents")
-            legacy!=null -> checkNotNull(typedResult(legacy.optJSONObject("agent_list"),"agent_list")).getJSONArray("agents")
-            else -> checkNotNull(typedResult(root,"agent_list")).getJSONArray("agents")
+            legacy!=null -> checkNotNull(HerdrEnvelope.result(legacy.optJSONObject("agent_list"),"agent_list")).getJSONArray("agents")
+            else -> checkNotNull(HerdrEnvelope.result(root,"agent_list")).getJSONArray("agents")
         }
         val panes=snapshot?.optJSONArray("panes")
-            ?: typedResult(legacy?.optJSONObject("pane_list"),"pane_list")?.optJSONArray("panes")
+            ?: HerdrEnvelope.result(legacy?.optJSONObject("pane_list"),"pane_list")?.optJSONArray("panes")
         val labels=RosterLabels(
             panes,
-            snapshot?.optJSONArray("tabs") ?: typedResult(legacy?.optJSONObject("tab_list"),"tab_list")?.optJSONArray("tabs"),
-            snapshot?.optJSONArray("workspaces") ?: typedResult(legacy?.optJSONObject("workspace_list"),"workspace_list")?.optJSONArray("workspaces"),
+            snapshot?.optJSONArray("tabs") ?: HerdrEnvelope.result(legacy?.optJSONObject("tab_list"),"tab_list")?.optJSONArray("tabs"),
+            snapshot?.optJSONArray("workspaces") ?: HerdrEnvelope.result(legacy?.optJSONObject("workspace_list"),"workspace_list")?.optJSONArray("workspaces"),
         )
         require(agents.length()<=1000 && (panes?.length() ?: 0)<=4096) {"Too many Herdr TUI terminals"}
         val registeredIds=HashSet<String>()
@@ -179,9 +179,6 @@ internal object TuiAgents {
             spacesName=labels.spacesName(location,explicitName,null,null),
             spacesPath=labels.foregroundPath(location) ?: path)
     }
-
-    private fun typedResult(root:JSONObject?,type:String):JSONObject? =
-        root?.optJSONObject("result")?.takeIf {it.opt("type")==type}
 
     private class RosterLabels(
         panes:org.json.JSONArray?=null,tabs:org.json.JSONArray?=null,workspaces:org.json.JSONArray?=null,
