@@ -57,27 +57,23 @@ object CoreSessions {
 
     // SSH exec may not read the interactive profile that added ~/.local/bin.
     // Run POSIX syntax in /bin/sh regardless of the remote account's login shell.
-    private val resolver = """
-        if command -v hc >/dev/null 2>&1; then
-            hc_bin=hc
-        elif [ -n "${'$'}{HOME:-}" ] && [ -x "${'$'}HOME/.local/bin/hc" ]; then
-            hc_bin="${'$'}HOME/.local/bin/hc"
-        else
-            printf '%s\n' 'Herdr Core (hc) not found on PATH or in ~/.local/bin.' >&2
-            exit 127
-        fi
-    """.trimIndent()
+    private val cli = RemoteCli(
+        variable = "hc_bin",
+        program = "hc",
+        homeCandidates = listOf(".local/bin/hc"),
+        absoluteCandidates = emptyList(),
+        notFound = "Herdr Core (hc) not found on PATH or in ~/.local/bin.",
+    )
 
-    fun listCommand(): String = resolvedCommand("ls --json")
+    fun listCommand(): String = ShellCommand.exec(cli, listOf("ls", "--json"))
     fun attachCommand(address: String): String {
-        val target = quote(address)
         // Inspect help, not session output. An older hc keeps its existing attach path.
         val history = """
             case "${'$'}("${'$'}hc_bin" attach --help 2>/dev/null)" in
-                *--history*) exec "${'$'}hc_bin" attach --history 1000 -- $target ;;
+                *--history*) exec "${'$'}hc_bin" attach --history 1000 -- ${ShellCommand.quote(address)} ;;
             esac
         """.trimIndent()
-        return resolvedCommand("attach -- " + target, history)
+        return ShellCommand.exec(cli, listOf("attach", "--", address), prelude = history)
     }
 
     fun canCreate(name: String, program: String): Boolean =
@@ -86,18 +82,13 @@ object CoreSessions {
 
     fun createCommand(name: String, program: String): String {
         require(canCreate(name, program))
-        return resolvedCommand("run --bg --json --no-parent --name " + quote(name) + " -- " + quote(program))
+        return ShellCommand.exec(cli, listOf("run", "--bg", "--json", "--no-parent", "--name", name, "--", program))
     }
 
     fun createShellCommand(name:String):String {
         require(canCreate(name,"sh"))
-        return resolvedCommand("run --bg --json --no-parent --name " + quote(name))
+        return ShellCommand.exec(cli, listOf("run", "--bg", "--json", "--no-parent", "--name", name))
     }
-
-    private fun resolvedCommand(arguments: String, prelude: String = ""): String =
-        "/bin/sh -c " + quote(resolver + "\n" + prelude + "\nexec \"\$hc_bin\" " + arguments)
-
-    private fun quote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 }
 
 /** Remove labels already shown on the compact card without rewriting ordinary prose. */

@@ -128,7 +128,7 @@ internal class AgentWatchConnection(
         val command=transport.openChannel("exec") as ChannelExec
         command.setPty(false)
         command.setAgentForwarding(false)
-        command.setCommand(TuiAgents.resolve("status server --json",namedSession))
+        command.setCommand(TuiAgents.resolve(listOf("status","server","--json"),namedSession))
         val input=BufferedInputStream(command.inputStream)
         try {
             return timed(command) {
