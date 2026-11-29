@@ -29,6 +29,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import android.graphics.BitmapFactory
@@ -409,7 +410,7 @@ private fun LucidTextBubble(outgoing:Boolean,continuation:Boolean,text:String) {
         ) {
             SelectionContainer(Modifier.padding(10.dp)) {
                 Text(text,Modifier.semantics {
-                    if(!continuation) contentDescription=if(outgoing) "You" else "Agent"
+                    if(!continuation) stateDescription=if(outgoing) "You" else "Agent"
                 })
             }
         }
