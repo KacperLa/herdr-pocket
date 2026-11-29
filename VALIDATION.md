@@ -328,3 +328,13 @@ Handset check:
 2. Open Agents, tap Refresh, and switch to another agent before the list returns.
 3. Start an upload, background Pocket, and return; the upload either finishes or reports its
    existing interruption notice, and the terminal still takes input.
+
+## Lucid approval cards
+
+A pending approval renders its choices only when the record is complete: a non-blank cancel label
+and at least one option whose `id` and `name` are non-blank. Anything else, including a non-list
+`options` value, a non-object option, a missing or untyped `name`, or an empty choice list, shows
+the card read-only with a line pointing to Agents → Open terminal and no decision buttons. Valid
+cards keep Lucid's button names, order and `kind` values unchanged; `kind` stays display-only.
+`LucidApprovalCardTest` covers both paths. Not tested on a device: the read-only card layout with
+a long detail, and that the terminal route from Agents reaches the pending prompt.

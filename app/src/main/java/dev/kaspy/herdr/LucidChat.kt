@@ -199,6 +199,7 @@ private fun LucidApprovalCard(
 ) {
     val card=readLucidApprovalCard(permission)
     val headingText=if(count>1) "Approval needed · $count pending" else "Approval needed"
+    val decision=card as? LucidApprovalCardModel.Actionable
     Surface(shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.surface,
         border=BorderStroke(1.dp,MaterialTheme.colorScheme.outlineVariant)) {
         Column(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp)) {
@@ -210,6 +211,9 @@ private fun LucidApprovalCard(
                 TextButton(onClick=onToggle) {Text(if(expanded) "Hide details" else "Review")}
                 if(submitting) Text("Sending…",Modifier.semantics {liveRegion=LiveRegionMode.Polite})
             }
+            if(decision==null) Text(LucidApprovalNeedsTerminal,
+                style=MaterialTheme.typography.bodySmall,
+                modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})
             if(expanded) {
                 Column(Modifier.heightIn(max=180.dp).fillMaxWidth().verticalScroll(rememberScrollState())) {
                     SelectionContainer {
@@ -219,18 +223,24 @@ private fun LucidApprovalCard(
                             if(card.detail.isNotEmpty()) Text(card.detail,style=MaterialTheme.typography.bodySmall)
                         }
                     }
-                    HorizontalDivider()
-                    card.options.forEachIndexed {index,option ->
-                        TextButton(enabled=!submitting,onClick={onDecision(option.id)}) {
-                            Text("${index+1}. ${option.name}"+if(option.kind.isEmpty()) "" else " (${option.kind})")
+                    if(decision!=null) {
+                        HorizontalDivider()
+                        decision.options.forEachIndexed {index,option ->
+                            TextButton(enabled=!submitting,onClick={onDecision(option.id)}) {
+                                Text("${index+1}. ${option.name}"+if(option.kind.isEmpty()) "" else " (${option.kind})")
+                            }
                         }
+                        TextButton(enabled=!submitting,onClick={onDecision(null)}) {Text(decision.cancelLabel)}
                     }
-                    TextButton(enabled=!submitting,onClick={onDecision(null)}) {Text(card.cancelLabel)}
                 }
             }
         }
     }
 }
+
+/** Adjusting a malformed or unsupported approval happens in the pty, not the chat. */
+private const val LucidApprovalNeedsTerminal =
+    "Lucid sent an approval Pocket can’t display. Answer it in the terminal: Agents → Open terminal."
 
 /**
  * Measure the bottom controls first (including IME-driven sizing, notices and approvals).

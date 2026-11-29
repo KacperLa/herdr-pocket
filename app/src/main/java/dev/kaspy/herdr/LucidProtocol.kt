@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import org.json.JSONArray
 import org.json.JSONObject
 
 /*
@@ -90,19 +91,46 @@ internal fun lucidSafeDisplay(text:String,max:Int=16000)=text.take(max).filterNo
 
 
 internal data class LucidApprovalOption(val id:String,val name:String,val kind:String)
-internal data class LucidApprovalCardModel(val title:String,val description:String,val detail:String,
-    val options:List<LucidApprovalOption>,val cancelLabel:String)
+
+/**
+ * A pending approval as the card renders it. A card is [Actionable] only with a cancel label and
+ * at least one choice that has both an ID and a display name; any other shape is [Unusable] and
+ * stays read-only so a partial prompt never shows an ambiguous button.
+ */
+internal sealed interface LucidApprovalCardModel {
+    val title:String
+    val description:String
+    val detail:String
+
+    data class Actionable(override val title:String,override val description:String,override val detail:String,
+        val options:List<LucidApprovalOption>,val cancelLabel:String):LucidApprovalCardModel
+
+    data class Unusable(override val title:String,override val description:String,
+        override val detail:String):LucidApprovalCardModel
+}
+
+/** A string field's value; missing, explicit null and other JSON types do not pass. */
+private fun JSONObject.lucidString(name:String):String? = opt(name) as? String
+
+private fun lucidApprovalOption(value:Any?):LucidApprovalOption? {
+    val option=value as? JSONObject ?: return null
+    val id=option.lucidString("id")?.takeIf {it.isNotBlank()} ?: return null
+    val name=option.lucidString("name")?.takeIf {it.isNotBlank()} ?: return null
+    return LucidApprovalOption(id,name,option.lucidString("kind").orEmpty())
+}
 
 internal fun readLucidApprovalCard(row:JSONObject):LucidApprovalCardModel {
-    val options=row.optJSONArray("options")
-    val parsed=options?.let {array ->
-        (0 until array.length()).mapNotNull { index ->
-            val option=array.optJSONObject(index) ?: return@mapNotNull null
-            val id=option.optString("id")
-            if(id.isBlank()) null
-            else LucidApprovalOption(id,option.optString("name"),option.optString("kind"))
-        }
-    } ?: emptyList()
-    return LucidApprovalCardModel(row.optString("title"),row.optString("description"),row.optString("detail"),
-        parsed,row.optString("cancelLabel"))
+    val unusable=LucidApprovalCardModel.Unusable(
+        row.lucidString("title").orEmpty(),
+        row.lucidString("description").orEmpty(),
+        row.lucidString("detail").orEmpty(),
+    )
+    val cancelLabel=row.lucidString("cancelLabel")?.takeIf {it.isNotBlank()} ?: return unusable
+    val rawOptions=row.opt("options")
+    if(rawOptions==null || rawOptions==JSONObject.NULL) return unusable
+    val array=rawOptions as? JSONArray ?: return unusable
+    val options=(0 until array.length()).map {lucidApprovalOption(array.opt(it)) ?: return unusable}
+    if(options.isEmpty()) return unusable
+    return LucidApprovalCardModel.Actionable(unusable.title,unusable.description,unusable.detail,
+        options,cancelLabel)
 }
