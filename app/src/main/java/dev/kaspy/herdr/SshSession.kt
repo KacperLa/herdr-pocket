@@ -6,7 +6,6 @@ import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.SftpException
 import com.jcraft.jsch.HostKey
 import com.jcraft.jsch.HostKeyRepository
-import com.jcraft.jsch.JSch
 import com.jcraft.jsch.SocketFactory
 import com.jcraft.jsch.UserInfo
 import kotlinx.coroutines.CancellationException
@@ -715,7 +714,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
             val stdin = if (switchSize != null) channel.outputStream else null
             channel.setOutputStream(operationSink(attempt, operation, channel, false))
             channel.setErrStream(operationSink(attempt, operation, channel, true))
-            channel.connect(CONNECT_MS)
+            channel.connect(SshTransport.CONNECT_MS)
             if (switchSize == null) {
                 val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(NON_PTY_DEADLINE_SECONDS)
                 while (operationActive(attempt, operation) && !operation.overflow && !channel.isClosed &&
@@ -862,7 +861,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
         attempt: Attempt, config: SshConfig, key: ByteArray?, passphrase: ByteArray?, command: String
     ) {
         val repository = PinnedHostKey(config.expectedPin)
-        val client = JSch()
+        val client = SshTransport.newClient()
         var session: com.jcraft.jsch.Session? = null
         var result: Event? = null
         var commandTimer: java.util.concurrent.ScheduledFuture<*>? = null
@@ -882,7 +881,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
             if (timer == null) return
             if (key != null) {
                 try {
-                    client.addIdentity("workspace", key, null, passphrase)
+                    SshTransport.addIdentity(client, key, passphrase)
                 } catch (_: Exception) {
                     result = Event.Failed("Could not open the private key. Check its format and passphrase.")
                     return
@@ -893,13 +892,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
             }
             if (!isActive(attempt)) return
             session = client.getSession(config.user, config.host, config.port)
-            session.setHostKeyRepository(repository)
-            session.setConfig("StrictHostKeyChecking", "yes")
-            session.setConfig("PreferredAuthentications", "publickey")
-            // Use raw keys only so the pin always covers the negotiated wire key blob.
-            // No certificate-CA acceptance or host-certificate fallback.
-            session.setConfig("server_host_key", "ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384," +
-                "ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256")
+            SshTransport.configure(session, repository)
             session.setSocketFactory(object : SocketFactory {
                 override fun createSocket(host: String, port: Int): Socket {
                     val socket = Socket()
@@ -910,7 +903,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                         }
                         attempt.socket = socket
                     }
-                    socket.connect(InetSocketAddress(host, port), CONNECT_MS)
+                    socket.connect(InetSocketAddress(host, port), SshTransport.CONNECT_MS)
                     return socket
                 }
                 override fun getInputStream(socket: Socket): InputStream =
@@ -931,13 +924,11 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                     }
                 override fun getOutputStream(socket: Socket): OutputStream = socket.getOutputStream()
             })
-            session.connect(CONNECT_MS)
+            session.connect(SshTransport.CONNECT_MS)
             // Defense in depth; a connection may not open a channel without a matched pin.
             check(repository.accepted)
             client.removeAllIdentity()
             if (!isActive(attempt) || attempt.timedOut) throw IOException("SSH setup interrupted")
-            session.setServerAliveInterval(KEEPALIVE_MS)
-            session.setServerAliveCountMax(2)
             if (attempt.transportOnly) {
                 synchronized(lock) {
                     if (active !== attempt || attempt.timedOut) throw IOException("SSH setup interrupted")
@@ -963,7 +954,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
             // PTYs generally route both streams to stdout. SSH extended data, if
             // present, remains distinct so a non-PTY caller can safely parse JSON.
             channel.setErrStream(outputSink(attempt, channel, stderr = true))
-            channel.connect(CONNECT_MS)
+            channel.connect(SshTransport.CONNECT_MS)
             synchronized(lock) {
                 if (active !== attempt || attempt.timedOut) throw IOException("SSH setup interrupted")
                 attempt.setupComplete = true
@@ -1110,9 +1101,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
         Size(columns.coerceIn(1, 1000), rows.coerceIn(1, 1000), px.coerceAtLeast(0), py.coerceAtLeast(0))
 
     private companion object {
-        const val CONNECT_MS = 8_000
         const val SETUP_DEADLINE_SECONDS = 20L
-        const val KEEPALIVE_MS = 15_000
         const val SWITCH_GRACE_MS = 200L
         // A stalled or incompatible TUI that never renders is not safe to
         // promote. This is only a failure deadline, not a fixed switch delay.

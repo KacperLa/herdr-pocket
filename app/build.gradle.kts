@@ -14,12 +14,12 @@ val harnessSources = mapOf(
     "main" to listOf(
         "AgentBackend.kt", "AgentSelection.kt", "AgentFiles.kt", "AgentSftp.kt",
         "AgentRosterRefresh.kt", "TuiMutations.kt", "PhysicalMouseWheel.kt", "TuiAttachFrame.kt",
-        "ReconnectTarget.kt", "SshSession.kt", "SshConfig.kt", "CoreSessions.kt", "HostTrust.kt",
+        "ReconnectTarget.kt", "SshSession.kt", "SshTransport.kt", "SshConfig.kt", "CoreSessions.kt", "HostTrust.kt",
         "PassphraseCipher.kt", "TerminalFont.kt", "TerminalMouse.kt", "TerminalTouchTap.kt",
         "StartupReconnect.kt", "LucidProtocol.kt", "LucidDiscovery.kt", "ShellCommand.kt",
     ),
     "test" to listOf(
-        "SshSessionTest.kt", "AgentFilesTest.kt", "CoreSessionsTest.kt", "ReconnectTargetTest.kt",
+        "SshSessionTest.kt", "SshTransportTest.kt", "AgentFilesTest.kt", "CoreSessionsTest.kt", "ReconnectTargetTest.kt",
         "HostTrustTest.kt", "PassphraseVaultTest.kt", "TerminalFontTest.kt", "TerminalMouseTest.kt",
         "TerminalTouchTapTest.kt", "StartupReconnectTest.kt", "TuiAgentsTest.kt",
         "AgentRosterRefreshTest.kt", "TuiMutationsTest.kt", "PhysicalMouseWheelTest.kt",
