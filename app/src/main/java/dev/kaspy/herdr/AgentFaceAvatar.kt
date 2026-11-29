@@ -28,7 +28,7 @@ private val agentFaces=intArrayOf(
 )
 
 @Composable internal fun AgentFaceAvatar(
-    scope:AgentAvatarScope?,address:String,status:TuiAgents.Status,statusDescription:String?,
+    scope:AgentAvatarScope?,address:String,status:TuiAgents.Status?,statusDescription:String?,
     diameter:Dp=AgentAvatarDesign.CANVAS_SIZE.dp,
 ) {
     val choice=remember(scope,address) {AgentAvatarDesign.pick(scope,address)}
@@ -45,15 +45,17 @@ private val agentFaces=intArrayOf(
         TuiAgents.Status.DONE -> AgentStatusBadge.DONE
         TuiAgents.Status.IDLE -> AgentStatusBadge.IDLE
         TuiAgents.Status.UNKNOWN -> AgentStatusBadge.UNKNOWN
+        null -> null
     }
-    val badgePath=remember(badge) {PathParser().parsePathString(badge.glyph.data).toPath()}
+    val badgePath=remember(badge) {badge?.let {PathParser().parsePathString(it.glyph.data).toPath()}}
     fun color(rgb:Int) = Color(0xFF000000L or rgb.toLong())
     val geometry=AgentAvatarDesign
     Canvas(Modifier.size(diameter)
         .then(if(statusDescription==null) Modifier else Modifier.semantics {contentDescription=statusDescription})) {
         scale(size.width/geometry.CANVAS_SIZE,size.height/geometry.CANVAS_SIZE,pivot=Offset.Zero) {
-            val circle=Offset(geometry.CIRCLE_CENTER,geometry.CIRCLE_CENTER)
-            val faceOrigin=geometry.CIRCLE_CENTER-geometry.FACE_SIZE/2
+            val center=if(badge==null) geometry.CANVAS_SIZE/2 else geometry.CIRCLE_CENTER
+            val circle=Offset(center,center)
+            val faceOrigin=center-geometry.FACE_SIZE/2
             drawCircle(color(palette.background),geometry.CIRCLE_RADIUS,circle)
             translate(faceOrigin,faceOrigin) {
                 // Apply final size and density before rasterizing, rather than scaling a cached bitmap.
@@ -61,12 +63,14 @@ private val agentFaces=intArrayOf(
                     drawPath(facePath,color(palette.tint))
                 }
             }
-            val corner=Offset(geometry.BADGE_CENTER,geometry.BADGE_CENTER)
-            drawCircle(color(geometry.BADGE_EDGE),geometry.BADGE_EDGE_RADIUS,corner)
-            drawCircle(color(badge.color),geometry.BADGE_FACE_RADIUS,corner)
-            translate(corner.x,corner.y) {
-                drawPath(badgePath,color(geometry.BADGE_INK),
-                    style=Stroke(width=badge.glyph.stroke,cap=StrokeCap.Round,join=StrokeJoin.Round))
+            if(badge!=null && badgePath!=null) {
+                val corner=Offset(geometry.BADGE_CENTER,geometry.BADGE_CENTER)
+                drawCircle(color(geometry.BADGE_EDGE),geometry.BADGE_EDGE_RADIUS,corner)
+                drawCircle(color(badge.color),geometry.BADGE_FACE_RADIUS,corner)
+                translate(corner.x,corner.y) {
+                    drawPath(badgePath,color(geometry.BADGE_INK),
+                        style=Stroke(width=badge.glyph.stroke,cap=StrokeCap.Round,join=StrokeJoin.Round))
+                }
             }
         }
     }

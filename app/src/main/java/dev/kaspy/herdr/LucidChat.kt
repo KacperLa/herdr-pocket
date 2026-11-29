@@ -272,7 +272,10 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                         "done" -> if(row.optString("reason")=="agent_error") Text("The ACP agent couldn’t complete the turn.")
                     }
                 }
-                item(key="conversation-end") {Spacer(Modifier.height(1.dp))}
+                item(key="conversation-end") {
+                    if(busy && permissions.isEmpty()) LucidActivityRow(avatarScope,avatarAddress,activity)
+                    else Spacer(Modifier.height(1.dp))
+                }
             }
             notice?.let {Text(it,Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
             // Pending decisions remain reachable even if the user scrolls or the transcript is replayed.
@@ -300,7 +303,6 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                 else LucidSendButton(enabled=body.isNotBlank() && !busy && pendingPrompt==null &&
                     pendingDecision==null && permissions.isEmpty() && !overlay,onSend={submitMessage(body)})
             }
-            if(busy && permission==null) LucidActivityRow(avatarScope,avatarAddress,activity)
             if(!inCall && !overlay) TerminalDictationControls(
                 enabled=true,terminalIdentity={connection.takeIf {ready && !voice.phase.showsCallControls}},
                 send={id, transcript, autoSend, allowed, completed ->
@@ -391,7 +393,7 @@ internal fun lucidDictationDraft(current:String,transcript:String):String? {
 private fun LucidActivityRow(scope:AgentAvatarScope?,address:String,activity:String?) {
     Row(Modifier.fillMaxWidth().padding(horizontal=4.dp).semantics {liveRegion=LiveRegionMode.Polite},
         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-        AgentFaceAvatar(scope,address,TuiAgents.Status.WORKING,null,diameter=28.dp)
+        AgentFaceAvatar(scope,address,status=null,statusDescription=null,diameter=28.dp)
         Text(activity ?: "Agent working…",Modifier.weight(1f),color=PocketInk.copy(alpha=.75f),
             style=MaterialTheme.typography.bodyMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
     }
