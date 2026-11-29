@@ -29,6 +29,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import android.graphics.BitmapFactory
 import java.io.BufferedInputStream
@@ -51,7 +52,7 @@ private fun JSONObject.events(name:String):List<JSONObject> {
 
 @Composable
 internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:String?,title:String,overlay:Boolean,voice:PocketLiveVoice,voiceLink:LucidVoiceLink,
-    dictationAutoSend:Boolean,onBack:()->Unit,onDetails:()->Unit,
+    avatarScope:AgentAvatarScope?,avatarAddress:String,dictationAutoSend:Boolean,onBack:()->Unit,onDetails:()->Unit,
 ) {
     val scope=rememberCoroutineScope()
     val history=remember { mutableStateListOf<JSONObject>() }
@@ -60,6 +61,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
     var instance by remember {mutableStateOf("")}
     var after by remember {mutableLongStateOf(0)}
     var busy by remember {mutableStateOf(false)}
+    var activity by remember {mutableStateOf<String?>(null)}
     var pendingPrompt by remember {mutableStateOf<String?>(null)}
     var pendingDecision by remember {mutableStateOf<Pair<String,String>?>(null)}
     var ready by remember {mutableStateOf(false)}
@@ -121,7 +123,10 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                                     if(herdrSession!=null) check(row.opt("paneId")==paneId && row.opt("herdrSession")==herdrSession)
                                     receivedHello=true
                                     handshakeTimer.cancel()
-                                    if(row.optBoolean("reset")) history.clear()
+                                    if(row.optBoolean("reset")) {
+                                        history.clear()
+                                        activity=null
+                                    }
                                     instance=row.optString("instance")
                                     after=row.optLong("after")
                                     busy=row.optBoolean("busy")
@@ -131,6 +136,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                                 }
                                 "synced" -> {
                                     check(row.optLong("seq")==after)
+                                    if(!busy) activity=null
                                     ready=true
                                     pendingPrompt=null
                                     voiceLink.bind(instance) {id,text ->
@@ -160,6 +166,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                                         "done" -> if(ready) busy=false
                                     }
                                     val follow=ready && !list.isScrollInProgress && !list.canScrollForward
+                                    activity=lucidActivityUpdate(activity,row)
                                     appendLucidHistory(history,row)
                                     if(history.size>250) history.removeAt(0)
                                     while(history.count {it.optString("type")=="image"}>8) history.removeAt(history.indexOfFirst {it.optString("type")=="image"})
@@ -292,6 +299,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                 else LucidSendButton(enabled=body.isNotBlank() && !busy && pendingPrompt==null &&
                     pendingDecision==null && permissions.isEmpty() && !overlay,onSend={submitMessage(body)})
             }
+            if(busy && permission==null) LucidActivityRow(avatarScope,avatarAddress,activity)
             if(!inCall && !overlay) TerminalDictationControls(
                 enabled=true,terminalIdentity={connection.takeIf {ready && !voice.phase.showsCallControls}},
                 send={id, transcript, autoSend, allowed, completed ->
@@ -304,8 +312,8 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                     }
                 },
                 pressEnter=dictationAutoSend,onExclusiveDock={},chat=true,
-            ) {mic -> LucidMessageCapsule(body,{body=it.take(12000)},busy,mic,trailing)}
-            else LucidMessageCapsule(body,{body=it.take(12000)},busy,
+            ) {mic -> LucidMessageCapsule(body,{body=it.take(12000)},mic,trailing)}
+            else LucidMessageCapsule(body,{body=it.take(12000)},
                 {if(inCall && !overlay) LiveVoiceAudioControls(voice)},trailing)
             }
         }
@@ -341,7 +349,7 @@ internal fun lucidDictationDraft(current:String,transcript:String):String? {
     return (current+suffix).take(12000).takeIf {it.length>current.length}
 }
 
-@Composable private fun LucidMessageCapsule(value:String,onChange:(String)->Unit,busy:Boolean,
+@Composable private fun LucidMessageCapsule(value:String,onChange:(String)->Unit,
     mic:@Composable ()->Unit,trailing:@Composable ()->Unit,
 ) {
     var focused by remember {mutableStateOf(false)}
@@ -356,7 +364,7 @@ internal fun lucidDictationDraft(current:String,transcript:String):String? {
                     .semantics {contentDescription=label},
                 decorationBox={ input ->
                     Box {
-                        if(value.isEmpty()) Text(if(busy) "Agent working…" else label,style=ink.copy(color=PocketInk.copy(alpha=.7f)))
+                        if(value.isEmpty()) Text(label,style=ink.copy(color=PocketInk.copy(alpha=.7f)))
                         input()
                     }
                 })
@@ -375,6 +383,16 @@ internal fun lucidDictationDraft(current:String,transcript:String):String? {
             drawLine(color,top,Offset(size.width*.23f,size.height*.49f),stroke,StrokeCap.Round)
             drawLine(color,top,Offset(size.width*.77f,size.height*.49f),stroke,StrokeCap.Round)
         }
+    }
+}
+
+@Composable
+private fun LucidActivityRow(scope:AgentAvatarScope?,address:String,activity:String?) {
+    Row(Modifier.fillMaxWidth().padding(horizontal=4.dp).semantics {liveRegion=LiveRegionMode.Polite},
+        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        AgentFaceAvatar(scope,address,TuiAgents.Status.WORKING,null,diameter=28.dp)
+        Text(activity ?: "Agent working…",Modifier.weight(1f),color=PocketInk.copy(alpha=.75f),
+            style=MaterialTheme.typography.bodyMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
     }
 }
 

@@ -3082,10 +3082,12 @@ class MainActivity : ComponentActivity() {
     SshNavigation.LucidChat -> {
         val overlay=m.agentMenuOpen || m.filesUi!=null
         Box(Modifier.fillMaxSize()) {
-            val pane=m.lucidAgentRow?.tuiLocation?.paneId
-            m.lucidTunnelFactory?.takeIf {pane!=null}?.let {open ->
-                LucidChatScreen(open,checkNotNull(pane),m.lucidChatHerdrSession,m.lucidAgentRow?.name ?: "Lucid",overlay,m.liveVoice,m.lucidVoiceLink,
-                    m.dictationPressEnter,onBack=m::closeLucidChat,onDetails=m::openAgentMenu)
+            val agent=m.lucidAgentRow
+            val pane=agent?.tuiLocation?.paneId
+            val open=m.lucidTunnelFactory
+            if(agent!=null && pane!=null && open!=null) {
+                LucidChatScreen(open,pane,m.lucidChatHerdrSession,agent.name,overlay,m.liveVoice,m.lucidVoiceLink,
+                    m.rosterAvatarScope,agent.address,m.dictationPressEnter,onBack=m::closeLucidChat,onDetails=m::openAgentMenu)
             }
             AgentSessionDetails(m,saveFile,uploadFile,lucid=true)
         }

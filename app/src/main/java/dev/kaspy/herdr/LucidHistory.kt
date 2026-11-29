@@ -60,3 +60,13 @@ private fun moveFinishedReplyAfterProgress(history:MutableList<JSONObject>) {
     replyIndices.forEach {history.removeAt(it)}
     history.addAll(replies)
 }
+
+
+/** Track the latest nonblank work update in the current turn, including on replay. */
+internal fun lucidActivityUpdate(current:String?,row:JSONObject):String? = when(row.optString("type")) {
+    "user","done" -> null
+    "progress" -> listOf("title","status").mapNotNull {key ->
+        lucidSafeDisplay(row.optString(key),240).replace(Regex("\\s+")," ").trim().takeIf(String::isNotEmpty)
+    }.joinToString(" · ").ifBlank {current}
+    else -> current
+}

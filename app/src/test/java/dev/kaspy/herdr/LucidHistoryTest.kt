@@ -28,6 +28,17 @@ class LucidHistoryTest {
         assertFalse(history.any {it.optString("type")=="progress"})
     }
 
+    @Test fun activeProgressUpdatesAndResetsAtTurnBoundaries() {
+        val progress=frame(2,"progress").put("title","Checking\n files").put("status","running")
+        val activity=lucidActivityUpdate(null,progress)
+        assertEquals("Checking files · running",activity)
+        assertEquals(activity,lucidActivityUpdate(activity,frame(3,"progress")))
+        assertEquals(activity,lucidActivityUpdate(activity,frame(4,"text","Partial output")))
+        assertNull(lucidActivityUpdate(activity,frame(5,"done")))
+        assertNull(lucidActivityUpdate(activity,frame(6,"user")))
+        assertEquals("Reading",lucidActivityUpdate(null,frame(7,"progress").put("title","Reading")))
+    }
+
     @Test fun longRepliesDontDropTextOrAddAnAgentLabel() {
         val history=mutableListOf<JSONObject>()
         appendLucidHistory(history,frame(1,"text","x".repeat(48000)))
