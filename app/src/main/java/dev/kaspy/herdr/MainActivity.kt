@@ -2573,10 +2573,8 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     val ssh:SshSession = SshSession { token, event -> sshEvents.emit(token, event) }
     init {
         viewModelScope.launch {
-            while(true) {
-                val entry=sshEvents.receive() ?: break
-                if(sshCurrent(entry.token)) handleSshEvent(entry.token,entry.event)
-            }
+            // Batches yield to the Looper so input, drawing and Back stay responsive under load.
+            sshEvents.collect { entry -> if(sshCurrent(entry.token)) handleSshEvent(entry.token,entry.event) }
         }
     }
     private fun handleSshEvent(token:Long,event:SshSession.Event) {
@@ -2968,7 +2966,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         val payload=Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP)
         emulator.writeInput(("\u001b_Ga=T,f=100,t=d,i=42,c=24,r=5;"+payload+"\u001b\\\r\n\r\nLocal PNG sent through Kitty escape bytes.\r\nPinch text to zoom; rotate or unfold to resize.\r\nThis is not a remote Herdr session.\r\n").toByteArray())
     }
-    override fun onCleared() {sshEvents.close();liveVoice.stop();prefs.unregisterOnSharedPreferenceChangeListener(notificationPrefListener);clearRosterWatchLease();clearRetainedOutput();finishStartup();clearPendingSave();clearResume();ssh.close();emulator.close();retiredEmulators.forEach { it.close() };retiredEmulators.clear();passphrase=""}
+    override fun onCleared() {sshEvents.shutdown();liveVoice.stop();prefs.unregisterOnSharedPreferenceChangeListener(notificationPrefListener);clearRosterWatchLease();clearRetainedOutput();finishStartup();clearPendingSave();clearResume();ssh.close();emulator.close();retiredEmulators.forEach { it.close() };retiredEmulators.clear();passphrase=""}
 }
 
 class MainActivity : ComponentActivity() {

@@ -296,20 +296,35 @@ Still open on a real Herdr 0.9.5 host and an ARM64 handset:
 
 SSH transport events now cross from worker threads to the main thread through one bounded
 `SshEventPump` (FIFO, capacity 32) instead of a `Semaphore` poll loop plus `Handler.post`. The
-producer blocks when the buffer is full, which is the same output bound as before, and closing the
-pump releases blocked producers. Operation results (`OperationList`, `OperationFailed`,
-`OperationSwitched`) are dispatched by a one-shot `SshOperationRegistry` handler registered when the
-operation starts; `coldRosterOperation` is gone, and `agentSettingsRequest`/`filesLookup`/
-`switchOperation` remain only as cancellation handles and Compose-visible switch state.
+producer blocks when the buffer is full, which is the same output bound as before.
+`shutdown()` cancels the channel instead of closing it, because `Channel.close()` leaves an already
+parked `send` waiting: cancellation resumes it with `CancellationException`, so `emit` returns false
+and the SSH worker cannot stay blocked while holding `attempt.outputOrder`. Teardown drops queued
+entries; a thread interrupt leaves the flag set and also returns false. Operation results
+(`OperationList`, `OperationFailed`, `OperationSwitched`) are dispatched by a one-shot
+`SshOperationRegistry` handler registered when the operation starts; `coldRosterOperation` is gone,
+and `agentSettingsRequest`/`filesLookup`/`switchOperation` remain only as cancellation handles and
+Compose-visible switch state.
 
-JVM tests cover pump ordering, producer blocking and close-unblocking, and registry one-shot,
-duplicate-id, take/clear and re-entrant dispatch. `assembleRelease`, both unit-test tasks and
-`lintRelease` pass. Not tested on a device: sustained PTY output while the main thread is busy,
-agent switching while a roster refresh is in flight, and backgrounding during an upload.
+The collector runs as `collect`, which hands over a bounded batch of up to 64 entries or 8 ms
+(`SshDrainLimit`) and then yields to `Dispatchers.Main`. Capacity bounds only the queue: the producer
+refills a freed slot immediately, so one uninterrupted receive loop could hold a Looper callback and
+delay input, drawing and Back. Yielding re-posts the collector behind already queued work while
+entries stay in the pump in FIFO order.
+
+JVM tests cover pump ordering, producer blocking, shutdown releasing a producer that is already
+parked on a full buffer (bounded waits, then a receive that must return null), the drain limit, and a
+negative control where one executor thread stands in for the Looper: with the `yield` removed the
+queued callback misses its deadline, with it the callback runs during sustained output. Registry
+tests cover one-shot, duplicate-id, take/clear and re-entrant dispatch. `assembleRelease`, both
+unit-test tasks and `lintRelease` pass. Not tested on a device: sustained PTY output while the main
+thread is busy, agent switching while a roster refresh is in flight, and backgrounding during an
+upload.
 
 Handset check:
 
-1. Run `seq 1 200000` in a live terminal; output stays ordered and typing stays responsive.
+1. Run `seq 1 200000` in a live terminal; output stays ordered, typing stays responsive and Back
+   still works while output is still arriving.
 2. Open Agents, tap Refresh, and switch to another agent before the list returns.
 3. Start an upload, background Pocket, and return; the upload either finishes or reports its
    existing interruption notice, and the terminal still takes input.
