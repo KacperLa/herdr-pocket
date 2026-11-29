@@ -329,6 +329,47 @@ Handset check:
 3. Start an upload, background Pocket, and return; the upload either finishes or reports its
    existing interruption notice, and the terminal still takes input.
 
+## Files/SFTP extracted from `PocketModel`
+
+Files state and behaviour now live in `AgentFilesController` (`AgentFilesController.kt`); the app
+compiles that controller with the SSH session, the ViewModel coroutine scope, a main-thread
+`Handler`, the content resolver, and two host seams for route validity and root resolution.
+The six mode booleans and three nullable viewer fields became `FilesMode`/`FilesView`/
+`FilesContent`; one `canAct()` predicate replaces the five copied guard sets, and one
+`FilesMode.Open.notice` replaces the message priority chain. Route identity, upload-anchor
+matching, the save gate, the non-cancellable document-copy worker and the picker-without-route
+notice are unchanged.
+
+The Git diff viewer and terminal file links are part of the same mode: `FilesIntent` chooses what a
+fresh browser opens onto (folder, diff, or one link), `FilesListing.Unread` keeps "the folder is
+known but its columns are not" distinct from an empty folder, and `FilesView.Diff` is a fourth
+exclusive view. A link can open a single file without listing its folder, so Back re-reads the folder
+once instead of assuming it was already loaded. Diff switching, refresh and mode selection go
+through the controller; a new diff load cancels the previous lookup.
+
+JVM tests cover the mode/predicate behaviour (`FilesModeTest`, 9 tests). `assembleDebug`,
+`assembleRelease`, both unit-test tasks and `lintRelease` pass (358 tests, 0 lint errors); the
+standalone SSH harness source list is unchanged and still resolves. Not tested on a device: the
+save/upload pickers, `UploadForegroundService` start/release timing, provider document copy and
+cleanup, the rewritten files Compose branches, the diff viewer on a real repository, and a terminal
+link that opens a file outside the agent root.
+
+Handset check:
+
+1. Open Files on a live TUI agent, browse into a folder, preview a text file, then press Back
+   through the preview, the folder and out to the agent menu.
+2. Download a preview via Android's save picker; cancel the picker once, then save for real and
+   confirm the destination content and the "File saved." notice.
+3. Upload a file through the picker, then delete a file and create a folder; each action keeps the
+   folder listing, shows its notice, and blocks a second action while it runs.
+4. Start an upload, background Pocket, and return; the upload either finishes or reports the
+   interruption notice, and the terminal still accepts input.
+5. Tap a terminal file link; the browser opens the file (and scrolls to its `:line`), Back returns
+   to the folder listing, and a link outside the agent root opens its own parent folder.
+6. Open Git diff from the folder menu and from the agent menu; switch all/unstaged/staged, refresh,
+   expand and collapse, then Back returns to the folder when opened from it, or out to the agent
+   menu when opened there.
+
 ## Lucid approval cards
 
 A pending approval renders its choices only when the record is complete: a non-blank cancel label
