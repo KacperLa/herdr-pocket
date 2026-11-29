@@ -121,7 +121,6 @@ internal data class AgentFilesUiState(
     val loading: Boolean = false,
     val error: String? = null,
     val canGoBack: Boolean = false,
-    val workspaceFallback: Boolean = false,
     val canRetry: Boolean = true,
     val downloading: Boolean = false,
     val downloadMessage: String? = null,
@@ -483,14 +482,6 @@ internal fun AgentFilesExplorer(
                 )
                 else -> key(folder) {
                     Column(Modifier.weight(1f).fillMaxWidth()) {
-                        if (state.workspaceFallback) {
-                            Text(
-                                stringResource(R.string.agent_files_workspace_fallback),
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            HorizontalDivider()
-                        }
                         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                             if (state.entries.isEmpty()) item {
                                 Text(

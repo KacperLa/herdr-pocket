@@ -89,13 +89,29 @@ class CoreSessionsTest {
         assertEquals("box/t3",items[1].address)
         assertEquals("working",items[0].status)
         assertNull(items[1].status)
+        assertTrue(items[0].isAgent)
+        assertFalse(items[1].isAgent)
+    }
+
+    @Test fun reportedStatusWordIsTheOnlyAgentSignal() {
+        val roster=CoreSessions.parse("""{"terminals":[
+            {"address":"known","state":"live","agent":"codex","status":"blocked"},
+            {"address":"unknown","state":"live","agent":"hermes-agent-9000","status":"idle"},
+            {"address":"noagent","state":"live","status":"working"},
+            {"address":"blank","state":"live","agent":"codex","status":"  "},
+            {"address":"bash","state":"live","agent":"bash"},
+            {"address":"zsh","state":"live","agent":"zsh"},
+            {"address":"hermes","state":"live","agent":"hermes"}],"hidden_finished":0}""")
+        assertEquals(setOf("known","unknown","noagent"),roster.filter {it.isAgent}.map {it.address}.toSet())
+        assertEquals("",roster.single {it.address=="noagent"}.agent)
+        assertEquals(setOf("blank","bash","zsh","hermes"),roster.filter {!it.isAgent}.map {it.address}.toSet())
     }
 
     @Test fun coreUsesUnassignedSpaceAndReportedTimeWhenWorkspaceAndTuiSequenceAreAbsent() {
         val roster=CoreSessions.parse("""{"terminals":[
             {"address":"t3","name":"shell","state":"live","agent":"bash"},
-            {"address":"t1","name":"older","state":"live","status":{"app":"codex","state":"blocked"},"status_ms":10},
-            {"address":"t2","name":"newer","state":"live","status":{"app":"codex","state":"blocked"},"status_ms":50}],
+            {"address":"t1","name":"older","state":"live","status":"blocked","agent":"codex","status_ms":10},
+            {"address":"t2","name":"newer","state":"live","status":"blocked","agent":"codex","status_ms":50}],
             "hidden_finished":0}""")
         assertEquals(listOf("t2","t1"),priorityAgentRoster(roster).map {it.address})
         val space=spacesRoster(roster).single()
@@ -178,7 +194,7 @@ class CoreSessionsTest {
             runShell(CoreSessions.createShellCommand(name),path,home))
         val roster=CoreSessions.parse("""{"terminals":[
             {"address":"t7","name":"$name","state":"live","agent":"bash"},
-            {"address":"t8","name":"review","state":"live","status":{"app":"codex","state":"working"}},
+            {"address":"t8","name":"review","state":"live","status":"working","agent":"codex"},
             {"address":"t9","name":"$name","state":"finished"}],"hidden_finished":0}""")
         val (agents,terminals)=groupedLiveRoster(roster)
         assertEquals(listOf("t8"),agents.map {it.address})

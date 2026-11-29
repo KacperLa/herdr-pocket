@@ -44,8 +44,8 @@ class AgentFilesTest {
         assertNull(AgentFiles.clipboardPath("/work", "../other"))
     }
 
-    private fun snapshot(version: String, rows: String, panes: String = "") = """
-        {"result":{"type":"session_snapshot","snapshot":{"version":"$version","agents":[$rows],"panes":[$panes]}}}
+    private fun snapshot(rows: String, panes: String = "") = """
+        {"result":{"type":"session_snapshot","snapshot":{"agents":[$rows],"panes":[$panes]}}}
     """.trimIndent()
 
     private val shell = """{"terminal_id":"term_shell","workspace_id":"w1","tab_id":"t1","pane_id":"p1",
@@ -55,48 +55,45 @@ class AgentFilesTest {
     private val second = """{"terminal_id":"term_b","cwd":"/other","foreground_cwd":"/other"}"""
 
     @Test fun choosesExactAgentAndRawLivePath() {
-        val json = snapshot("0.9.5", "$first,$second")
-        assertEquals(AgentFilesRoot("/workspace/actual project ", false), AgentFiles.root(json, "term_a"))
-        assertEquals(AgentFilesRoot("/other", false), AgentFiles.root(json, "term_b"))
+        val json = snapshot("$first,$second")
+        assertEquals("/workspace/actual project ", AgentFiles.root(json, "term_a"))
+        assertEquals("/other", AgentFiles.root(json, "term_b"))
         assertNull(AgentFiles.root(json, "missing"))
-        assertNull(AgentFiles.root(snapshot("0.9.5", "$first,$first"), "term_a"))
+        assertNull(AgentFiles.root(snapshot("$first,$first"), "term_a"))
     }
 
-    @Test fun labelsOlderAndMissingLivePathAsWorkspaceFallback() {
-        assertEquals(AgentFilesRoot("/workspace", true), AgentFiles.root(snapshot("0.8.2", first), "term_a"))
-        assertEquals(AgentFilesRoot("/workspace", true), AgentFiles.root(snapshot("0.9.0-rc1", first), "term_a"))
-        assertEquals(AgentFilesRoot("/workspace", true),
-            AgentFiles.root(snapshot("0.9.5", """{"terminal_id":"term_a","cwd":"/workspace"}"""), "term_a"))
+    @Test fun usesTheExplicitCwdWhenTheLivePathIsMissing() {
+        assertEquals("/workspace",
+            AgentFiles.root(snapshot("""{"terminal_id":"term_a","cwd":"/workspace"}"""), "term_a"))
         val legacy = """{"pocket_legacy":true,"agent_list":{"result":{"type":"agent_list","agents":[$first]}}}"""
-        assertEquals(AgentFilesRoot("/workspace", true), AgentFiles.root(legacy, "term_a"))
-        assertNull(AgentFiles.root(snapshot("0.9.5", """{"terminal_id":"term_a","cwd":"relative"}"""), "term_a"))
+        assertEquals("/workspace/actual project ", AgentFiles.root(legacy, "term_a"))
+        assertNull(AgentFiles.root(snapshot("""{"terminal_id":"term_a","cwd":"relative"}"""), "term_a"))
     }
 
     @Test fun resolvesAgentlessShellFromTheExactPaneAfterCd() {
         val otherFocused="""{"terminal_id":"term_other","cwd":"/other","foreground_cwd":"/other/live","focused":true}"""
-        val current=snapshot("0.9.5",first,"$otherFocused,$shell")
-        assertEquals(AgentFilesRoot("/project/after cd",false),AgentFiles.root(current,"term_shell"))
-        assertEquals(AgentFilesRoot("/workspace/actual project ",false),AgentFiles.root(current,"term_a"))
+        val current=snapshot(first,"$otherFocused,$shell")
+        assertEquals("/project/after cd",AgentFiles.root(current,"term_shell"))
+        assertEquals("/workspace/actual project ",AgentFiles.root(current,"term_a"))
         assertNull(AgentFiles.root(current,"term_unknown"))
-        assertNull(AgentFiles.root(snapshot("0.9.5",first,"$shell,$shell"),"term_shell"))
-        assertNull(AgentFiles.root(snapshot("0.9.5","",shell.replace("/project","relative")),"term_shell"))
+        assertNull(AgentFiles.root(snapshot(first,"$shell,$shell"),"term_shell"))
+        assertNull(AgentFiles.root(snapshot("",shell.replace("/project","relative")),"term_shell"))
     }
 
-    @Test fun olderOrUnversionedShellUsesExplicitPaneFolderNeverUnverifiedForeground() {
-        assertEquals(AgentFilesRoot("/project",true),AgentFiles.root(snapshot("0.8.2","",shell),"term_shell"))
+    @Test fun paneOnlyShellUsesTheLivePathAndRejectsMisTypedRows() {
         val legacy="""{"pocket_legacy":true,
             "agent_list":{"result":{"type":"agent_list","agents":[]}},
             "pane_list":{"result":{"type":"pane_list","panes":[$shell]}}}"""
-        assertEquals(AgentFilesRoot("/project",true),AgentFiles.root(legacy,"term_shell"))
+        assertEquals("/project/after cd",AgentFiles.root(legacy,"term_shell"))
         assertNull(AgentFiles.root(legacy.replace("pane_list\",\"panes", "agent_list\",\"panes"),"term_shell"))
     }
 
     @Test fun onlyReconcilesAgentAndPaneRowsThatAgreeOnTheirRoutingIdentity() {
         val matching="""{"terminal_id":"term_shell","workspace_id":"w1","tab_id":"t1","pane_id":"p1",
             "cwd":"/old","foreground_cwd":"/old/path"}"""
-        assertEquals(AgentFilesRoot("/project/after cd",false),AgentFiles.root(snapshot("0.9.5",matching,shell),"term_shell"))
-        assertNull(AgentFiles.root(snapshot("0.9.5",matching.replace("p1","other"),shell),"term_shell"))
-        assertNull(AgentFiles.root(snapshot("0.9.5",matching.replace("\"cwd\"", "\"launch_pending\":true,\"cwd\""),shell),"term_shell"))
+        assertEquals("/project/after cd",AgentFiles.root(snapshot(matching,shell),"term_shell"))
+        assertNull(AgentFiles.root(snapshot(matching.replace("p1","other"),shell),"term_shell"))
+        assertNull(AgentFiles.root(snapshot(matching.replace("\"cwd\"", "\"launch_pending\":true,\"cwd\""),shell),"term_shell"))
     }
 
     @Test fun rejectsTraversalAndQuotesRemoteGlobs() {

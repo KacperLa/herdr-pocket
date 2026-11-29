@@ -7,7 +7,6 @@ internal enum class AgentBackend(val label:String) {
 
     fun listCommand(session:String?=null) = if(this==CORE) CoreSessions.listCommand() else TuiAgents.listCommand(session)
     fun attachCommand(address:String,session:String?=null) = if(this==CORE) CoreSessions.attachCommand(address) else TuiAgents.attachCommand(address,session)
-    fun switchCommand(address:String,session:String?=null) = if(this==CORE) CoreSessions.attachCommand(address) else TuiAgents.attachCommand(address,session,staged=true)
     fun parse(json:String) = if(this==CORE) CoreSessions.parse(json) else TuiAgents.parse(json)
     fun rememberedKey(endpoint:HostEndpoint,user:String,session:String?=null) = CoreSessions.rememberedSessionKey(endpoint,user).let {
         if(this==CORE) it else "tui:${session ?: ""}:$it"
@@ -46,19 +45,32 @@ internal object TuiAgents {
         fi
     """.trimIndent()
 
-    // The matching server learns that a direct client is pending before
-    // rendering from v0.6.6 onward. A shell frame on older releases could
-    // otherwise be mistaken for an accepted agent attachment.
-    private val verifiedDirectAttach = """
-        herdr_version=${'$'}("${'$'}herdr_bin" --version 2>/dev/null) || herdr_version=
-        herdr_base=${'$'}{herdr_version%%[-+]*}
-        case "${'$'}herdr_base" in
-            'herdr 0.6.'[6-9]|'herdr 0.6.'[1-9][0-9]|'herdr 0.'[7-9].[0-9]|'herdr 0.'[7-9].[1-9][0-9]) ;;
-            *)
-                printf '%s\n' 'HERDR_POCKET_UNVERIFIED_DIRECT_ATTACH' >&2
-                exit 78
-                ;;
+    // The frame matcher only proves that a repaint arrived; it is not a capability
+    // check. This runs in the attach shell itself, so it costs no extra SSH channel
+    // and also covers an attach on a fresh transport before any roster was read.
+    private val minimumVersion = """
+        pocket_version=${'$'}("${'$'}herdr_bin" --version 2>/dev/null) || pocket_version=
+        pocket_version=${'$'}{pocket_version#herdr }
+        pocket_version=${'$'}{pocket_version%%[-+]*}
+        pocket_ok=no
+        case "${'$'}pocket_version" in
+            ''|.*|*.|*..*|*.*.*.*|*[!0-9.]*) ;;
+            *.*.*)
+                pocket_major=${'$'}{pocket_version%%.*}
+                pocket_tail=${'$'}{pocket_version#*.}
+                pocket_minor=${'$'}{pocket_tail%%.*}
+                pocket_patch=${'$'}{pocket_tail#*.}
+                if [ "${'$'}pocket_major" -gt 0 ] ||
+                    { [ "${'$'}pocket_major" -eq 0 ] && [ "${'$'}pocket_minor" -gt 9 ]; } ||
+                    { [ "${'$'}pocket_major" -eq 0 ] && [ "${'$'}pocket_minor" -eq 9 ] &&
+                        [ "${'$'}pocket_patch" -ge 5 ]; }; then
+                    pocket_ok=yes
+                fi ;;
         esac
+        if [ "${'$'}pocket_ok" = no ]; then
+            printf '%s\n' 'HERDR_POCKET_UNSUPPORTED_DIRECT_ATTACH' >&2
+            exit 78
+        fi
     """.trimIndent()
 
     fun parseSession(value:String):String? = value.trim().takeIf {
@@ -83,11 +95,11 @@ internal object TuiAgents {
         return "/bin/sh -c " + quote(resolver+"\n"+roster)
     }
 
-    fun attachCommand(address:String,session:String?=null,staged:Boolean=false):String {
+    fun attachCommand(address:String,session:String?=null):String {
         require(terminalId.matches(address))
         // Stable CLI takes the non-option terminal ID as its first operand; it rejects "--".
         // No --takeover: the existing viewer must retain ownership.
-        return resolve("terminal attach " + quote(address),session,if(staged) verifiedDirectAttach else null)
+        return resolve("terminal attach " + quote(address),session,minimumVersion)
     }
 
     fun parse(json:String):List<CoreSession> {
@@ -344,8 +356,8 @@ internal object TuiAgents {
     fun attachFailure(stderr:ByteArray):String? {
         val details=stderr.toString(Charsets.UTF_8).lowercase()
         return when {
-            "herdr_pocket_unverified_direct_attach" in details ->
-                "This Herdr version does not support verified fast switching. You can use the full TUI via Advanced options instead."
+            "herdr_pocket_unsupported_direct_attach" in details ->
+                "Pocket could not verify Herdr 0.9.5 or later on this host. Update Herdr there, or use the full TUI via Advanced options."
             "already has an attached client" in details || "already has a controller" in details ->
                 "Another direct client controls this Herdr terminal. Disconnect it there, then retry. No takeover was attempted."
             "server_not_running" in details || "no running herdr server" in details ->
@@ -369,14 +381,10 @@ internal object TuiAgents {
     internal fun quote(value:String):String = "'" + value.replace("'", "'\\''") + "'"
 }
 
-// A null backend means there is no live, verified creation route for this roster.
-internal fun canCreateFromAgentRoster(backend:AgentBackend?,tuiSupportsCreation:Boolean):Boolean =
-    backend==AgentBackend.CORE || backend==AgentBackend.TUI && tuiSupportsCreation
-
 /** Workspace headers use the verified Herdr ID, never the display label or unassigned group. */
 internal fun rosterWorkspaceTerminalDestination(
-    workspaceId:String,backend:AgentBackend?,tuiSupportsCreation:Boolean,choices:List<TuiWorkspaceChoice>,
-):TuiWorkspaceChoice? = if(workspaceId.isBlank() || backend!=AgentBackend.TUI || !tuiSupportsCreation) null
+    workspaceId:String,backend:AgentBackend?,choices:List<TuiWorkspaceChoice>,
+):TuiWorkspaceChoice? = if(workspaceId.isBlank() || backend!=AgentBackend.TUI) null
     else choices.singleOrNull {it.id==workspaceId}
 
 internal fun agentRosterCreationBackend(

@@ -20,8 +20,8 @@ data class CoreSession(
     val tuiAgentName:String?=null,
 )
 object CoreSessions {
-    private val knownAgentNames=setOf("codex","claude","claude-code","opencode","pi","gemini","copilot","aider","amp","cursor","cursor-agent")
     // Pinned to herdr-core c7517808d64f06609e4ecf0db1757005373cc3a3 CLI compact JSON.
+    // "status" is the flattened status word string and only agents report one.
     fun parse(json:String):List<CoreSession> {
         val root=JSONObject(json)
         require(root.has("terminals") && root.has("hidden_finished")) { "Unsupported Core list format" }
@@ -31,14 +31,10 @@ object CoreSessions {
             val item=array.getJSONObject(i)
             val address=item.getString("address")
             require(address.length in 1..256 && address.none { it.isISOControl() }) { "Invalid terminal address" }
-            val statusObject=item.optJSONObject("status")
-            val status=(statusObject?.opt("state") as? String) ?: (item.opt("status") as? String)
-            val provider=(statusObject?.opt("app") as? String) ?: (item.opt("agent") as? String).orEmpty()
-            val agent = statusObject?.opt("app") is String && provider.isNotBlank() ||
-                status?.lowercase() in setOf("working","blocked","idle","done","error") ||
-                provider.lowercase() in knownAgentNames
+            val status=(item.opt("status") as? String)?.takeIf {it.isNotBlank()}
+            val provider=(item.opt("agent") as? String).orEmpty()
             CoreSession(address,item.optString("name",address).takeIf {item.opt("name") is String && it.isNotBlank()}
-                ?: address,item.getString("state"),provider,status,isAgent=agent,
+                ?: address,item.getString("state"),provider,status,isAgent=status!=null,
                 attentionRecency=reportedSequence(item.opt("status_ms")),
                 spacesPath=displayCorePath(item.optJSONObject("foreground")?.opt("cwd")) ?: displayCorePath(item.opt("cwd")))
         }
