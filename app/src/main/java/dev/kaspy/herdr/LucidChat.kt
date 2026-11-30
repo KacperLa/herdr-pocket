@@ -247,7 +247,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                         "user","text" -> LucidTextBubble(
                             outgoing=row.optString("type")=="user",
                             continuation=row.optBoolean("continuesReply"),
-                            text=lucidSafeDisplay(row.optString("text"),48000),
+                            text=row.optString("text"),
                         )
                         "progress" -> lucidSafeDisplay(listOf(row.optString("title"),row.optString("status"))
                             .filter(String::isNotBlank).joinToString(" · ")).takeIf(String::isNotBlank)?.let {
@@ -401,6 +401,7 @@ private fun LucidActivityRow(scope:AgentAvatarScope?,address:String,activity:Str
 
 @Composable
 private fun LucidTextBubble(outgoing:Boolean,continuation:Boolean,text:String) {
+    val message=remember(text) { renderLucidMarkdown(text) }
     Box(Modifier.fillMaxWidth(),contentAlignment=if(outgoing) Alignment.CenterEnd else Alignment.CenterStart) {
         Surface(
             modifier=Modifier.fillMaxWidth(.86f).wrapContentWidth(
@@ -411,7 +412,7 @@ private fun LucidTextBubble(outgoing:Boolean,continuation:Boolean,text:String) {
             contentColor=PocketInk,
         ) {
             SelectionContainer(Modifier.padding(10.dp)) {
-                Text(text,Modifier.semantics {
+                Text(message,Modifier.semantics {
                     if(!continuation) stateDescription=if(outgoing) "You" else "Agent"
                 })
             }
