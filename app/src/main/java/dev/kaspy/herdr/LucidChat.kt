@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.*
@@ -33,6 +34,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,6 +82,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
     var closeTunnel by remember {mutableStateOf<(() -> Unit)?>(null)}
     var job by remember {mutableStateOf<kotlinx.coroutines.Job?>(null)}
     val list=rememberLazyListState()
+    val canJumpToBottom by remember {derivedStateOf {list.canScrollForward}}
     val transcript by remember {derivedStateOf {lucidTranscriptItems(history)}}
     fun followLatest() {if(transcript.isNotEmpty()) list.requestScrollToItem(transcript.size)}
 
@@ -246,6 +249,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                 }
             }
         } else LucidChatViewport(
+            jumpToBottom=if(canJumpToBottom && !overlay) ::followLatest else null,
             transcript={bottomPadding ->
                 LazyColumn(state=list,modifier=Modifier.fillMaxSize(),
                     contentPadding=PaddingValues(start=12.dp,end=12.dp,top=header.fadeHeight+4.dp,bottom=bottomPadding),
@@ -367,7 +371,11 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
  * but the newest message can stop entirely above it.
  */
 @Composable
-private fun LucidChatViewport(transcript:@Composable (Dp)->Unit,composer:@Composable ()->Unit) {
+private fun LucidChatViewport(
+    jumpToBottom:(()->Unit)?,
+    transcript:@Composable (Dp)->Unit,
+    composer:@Composable ()->Unit,
+) {
     SubcomposeLayout(Modifier.fillMaxSize()) { constraints ->
         val dock=subcompose("composer") {
             Box(Modifier.fillMaxWidth()) {
@@ -380,9 +388,38 @@ private fun LucidChatViewport(transcript:@Composable (Dp)->Unit,composer:@Compos
         val messages=subcompose("transcript") {
             transcript(dock.height.toDp()+8.dp)
         }.single().measure(Constraints.fixed(constraints.maxWidth,constraints.maxHeight))
+        val dockTop=constraints.maxHeight-dock.height
+        val buttonBottom=dockTop+8.dp.roundToPx()
+        val button=if(jumpToBottom!=null && buttonBottom>=PocketControlSize.roundToPx()) {
+            subcompose("jump-to-bottom") {LucidJumpToBottom(jumpToBottom)}.single()
+                .measure(constraints.copy(minWidth=0,minHeight=0))
+        } else null
         layout(constraints.maxWidth,constraints.maxHeight) {
             messages.placeRelative(0,0)
-            dock.placeRelative(0,constraints.maxHeight-dock.height,zIndex=1f)
+            dock.placeRelative(0,dockTop,zIndex=1f)
+            button?.placeRelative((constraints.maxWidth-button.width)/2,buttonBottom-button.height,zIndex=2f)
+        }
+    }
+}
+
+@Composable
+private fun LucidJumpToBottom(onClick:()->Unit) {
+    Surface(
+        onClick=onClick,shape=CircleShape,color=PocketSelected,contentColor=PocketInk,
+        border=BorderStroke(1.dp,PocketInk.copy(alpha=.24f)),
+        modifier=Modifier.size(PocketControlSize).semantics {
+            contentDescription="Jump to bottom"
+            role=Role.Button
+        },
+    ) {
+        Box(contentAlignment=Alignment.Center) {
+            Canvas(Modifier.size(24.dp)) {
+                val center=Offset(size.width*.5f,size.height*.64f)
+                val y=size.height*.36f
+                val stroke=PocketGlyphStroke.toPx()
+                drawLine(PocketInk,Offset(size.width*.2f,y),center,stroke,StrokeCap.Round)
+                drawLine(PocketInk,center,Offset(size.width*.8f,y),stroke,StrokeCap.Round)
+            }
         }
     }
 }
