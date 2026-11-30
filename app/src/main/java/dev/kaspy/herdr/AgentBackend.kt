@@ -28,22 +28,13 @@ internal enum class AgentBackend(val label:String) {
 /** Read-only official Herdr JSON roster. Neither listing route starts a server or agent. */
 internal object TuiAgents {
     private val terminalId=Regex("[A-Za-z0-9][A-Za-z0-9._:-]{0,255}")
-    private val resolver = """
-        if command -v herdr >/dev/null 2>&1; then
-            herdr_bin=herdr
-        elif [ -n "${'$'}{HOME:-}" ] && [ -x "${'$'}HOME/.local/bin/herdr" ]; then
-            herdr_bin="${'$'}HOME/.local/bin/herdr"
-        elif [ -n "${'$'}{HOME:-}" ] && [ -x "${'$'}HOME/.cargo/bin/herdr" ]; then
-            herdr_bin="${'$'}HOME/.cargo/bin/herdr"
-        elif [ -n "${'$'}{HOME:-}" ] && [ -x "${'$'}HOME/.nix-profile/bin/herdr" ]; then
-            herdr_bin="${'$'}HOME/.nix-profile/bin/herdr"
-        elif [ -x /run/current-system/sw/bin/herdr ]; then
-            herdr_bin=/run/current-system/sw/bin/herdr
-        else
-            printf '%s\n' 'Herdr TUI not found for this SSH account.' >&2
-            exit 127
-        fi
-    """.trimIndent()
+    private val cli = RemoteCli(
+        variable = "herdr_bin",
+        program = "herdr",
+        homeCandidates = listOf(".local/bin/herdr", ".cargo/bin/herdr", ".nix-profile/bin/herdr"),
+        absoluteCandidates = listOf("/run/current-system/sw/bin/herdr"),
+        notFound = "Herdr TUI not found for this SSH account.",
+    )
 
     // The frame matcher only proves that a repaint arrived; it is not a capability
     // check. This runs in the attach shell itself, so it costs no extra SSH channel
@@ -78,46 +69,51 @@ internal object TuiAgents {
     }
 
     fun listCommand(session:String?=null):String {
-        val select=sessionSelector(session)
-        val run="\"\$herdr_bin\" ${select}"
+        val scoped=sessionSelector(session)
+        fun call(vararg args:String)=ShellCommand.call(cli,args.toList(),scoped)
+        val snapshot=call("api","snapshot")
+        val agents=call("agent","list")
+        val panes=call("pane","list")
+        val tabs=call("tab","list")
+        val workspaces=call("workspace","list")
         val roster="""
-            if pocket_snapshot=${'$'}($run api snapshot 2>/dev/null) && [ -n "${'$'}pocket_snapshot" ]; then
+            if pocket_snapshot=${'$'}($snapshot 2>/dev/null) && [ -n "${'$'}pocket_snapshot" ]; then
                 printf '%s\n' "${'$'}pocket_snapshot"
                 exit 0
             fi
-            pocket_agents=${'$'}($run agent list) || exit ${'$'}?
-            pocket_panes=${'$'}($run pane list 2>/dev/null) || pocket_panes=null
-            pocket_tabs=${'$'}($run tab list 2>/dev/null) || pocket_tabs=null
-            pocket_workspaces=${'$'}($run workspace list 2>/dev/null) || pocket_workspaces=null
+            pocket_agents=${'$'}($agents) || exit ${'$'}?
+            pocket_panes=${'$'}($panes 2>/dev/null) || pocket_panes=null
+            pocket_tabs=${'$'}($tabs 2>/dev/null) || pocket_tabs=null
+            pocket_workspaces=${'$'}($workspaces 2>/dev/null) || pocket_workspaces=null
             printf '{"pocket_legacy":true,"agent_list":%s,"pane_list":%s,"tab_list":%s,"workspace_list":%s}\n' \
                 "${'$'}pocket_agents" "${'$'}{pocket_panes:-null}" "${'$'}{pocket_tabs:-null}" "${'$'}{pocket_workspaces:-null}"
         """.trimIndent()
-        return "/bin/sh -c " + quote(resolver+"\n"+roster)
+        return ShellCommand.script(cli,roster)
     }
 
     fun attachCommand(address:String,session:String?=null):String {
         require(terminalId.matches(address))
         // Stable CLI takes the non-option terminal ID as its first operand; it rejects "--".
         // No --takeover: the existing viewer must retain ownership.
-        return resolve("terminal attach " + quote(address),session,minimumVersion)
+        return resolve(listOf("terminal","attach",address),session,minimumVersion)
     }
 
     fun parse(json:String):List<CoreSession> {
-        val root=JSONObject(json)
-        require(!root.has("error")) {"Herdr TUI list failed"}
-        val snapshot=typedResult(root,"session_snapshot")?.optJSONObject("snapshot")
-        val legacy=root.takeIf {it.optBoolean("pocket_legacy",false)}
+        val root=HerdrEnvelope.parse(json)
+        require(HerdrEnvelope.error(root)==null) {"Herdr TUI list failed"}
+        val snapshot=HerdrEnvelope.snapshot(root)
+        val legacy=HerdrEnvelope.legacyRoot(root)
         val agents = when {
             snapshot!=null -> snapshot.getJSONArray("agents")
-            legacy!=null -> checkNotNull(typedResult(legacy.optJSONObject("agent_list"),"agent_list")).getJSONArray("agents")
-            else -> checkNotNull(typedResult(root,"agent_list")).getJSONArray("agents")
+            legacy!=null -> checkNotNull(HerdrEnvelope.result(legacy.optJSONObject("agent_list"),"agent_list")).getJSONArray("agents")
+            else -> checkNotNull(HerdrEnvelope.result(root,"agent_list")).getJSONArray("agents")
         }
         val panes=snapshot?.optJSONArray("panes")
-            ?: typedResult(legacy?.optJSONObject("pane_list"),"pane_list")?.optJSONArray("panes")
+            ?: HerdrEnvelope.result(legacy?.optJSONObject("pane_list"),"pane_list")?.optJSONArray("panes")
         val labels=RosterLabels(
             panes,
-            snapshot?.optJSONArray("tabs") ?: typedResult(legacy?.optJSONObject("tab_list"),"tab_list")?.optJSONArray("tabs"),
-            snapshot?.optJSONArray("workspaces") ?: typedResult(legacy?.optJSONObject("workspace_list"),"workspace_list")?.optJSONArray("workspaces"),
+            snapshot?.optJSONArray("tabs") ?: HerdrEnvelope.result(legacy?.optJSONObject("tab_list"),"tab_list")?.optJSONArray("tabs"),
+            snapshot?.optJSONArray("workspaces") ?: HerdrEnvelope.result(legacy?.optJSONObject("workspace_list"),"workspace_list")?.optJSONArray("workspaces"),
         )
         require(agents.length()<=1000 && (panes?.length() ?: 0)<=4096) {"Too many Herdr TUI terminals"}
         val registeredIds=HashSet<String>()
@@ -183,9 +179,6 @@ internal object TuiAgents {
             spacesName=labels.spacesName(location,explicitName,null,null),
             spacesPath=labels.foregroundPath(location) ?: path)
     }
-
-    private fun typedResult(root:JSONObject?,type:String):JSONObject? =
-        root?.optJSONObject("result")?.takeIf {it.opt("type")==type}
 
     private class RosterLabels(
         panes:org.json.JSONArray?=null,tabs:org.json.JSONArray?=null,workspaces:org.json.JSONArray?=null,
@@ -370,15 +363,13 @@ internal object TuiAgents {
         }
     }
 
-    private fun sessionSelector(session:String?) =
-        session?.let { require(parseSession(it)==it); "--session " + quote(it) + " " }.orEmpty()
-
-    internal fun resolve(args:String,session:String?,check:String?=null):String {
-        val select=sessionSelector(session)
-        val prelude=check?.let { "$it\n" }.orEmpty()
-        return "/bin/sh -c " + quote(resolver + "\n" + prelude + "exec \"\$herdr_bin\" " + select + args)
+    private fun sessionSelector(session:String?):String? {
+        session?.let { require(parseSession(it)==it) }
+        return session
     }
-    internal fun quote(value:String):String = "'" + value.replace("'", "'\\''") + "'"
+
+    internal fun resolve(argv:List<String>,session:String?,check:String?=null):String =
+        ShellCommand.exec(cli,argv,sessionSelector(session),check)
 }
 
 /** Workspace headers use the verified Herdr ID, never the display label or unassigned group. */

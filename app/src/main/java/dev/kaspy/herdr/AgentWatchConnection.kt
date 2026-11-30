@@ -3,7 +3,6 @@ package dev.kaspy.herdr
 import com.jcraft.jsch.Channel
 import com.jcraft.jsch.ChannelDirectStreamLocal
 import com.jcraft.jsch.ChannelExec
-import com.jcraft.jsch.JSch
 import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.SocketFactory
@@ -47,7 +46,7 @@ internal class AgentWatchConnection(
             }
             while(!closed.get()) {
                 val pin=PinnedHostKey(config.expectedPin)
-                val ssh=JSch()
+                val ssh=SshTransport.newClient()
                 try {
                     state(AgentWatchState.CONNECTING)
                     val peerKey:ByteArray
@@ -57,7 +56,7 @@ internal class AgentWatchConnection(
                         peerKey=key.copyOf()
                         peerPass=passphrase?.copyOf()
                     }
-                    try { ssh.addIdentity("agent-watch",peerKey,null,peerPass) }
+                    try { SshTransport.addIdentity(ssh,peerKey,peerPass) }
                     catch(_:JSchException) {throw WatchStopped(AgentWatchState.AUTH_FAILED)}
                     finally {peerKey.fill(0);peerPass?.fill(0)}
                     val transport=ssh.getSession(config.user,config.host,config.port)
@@ -71,20 +70,14 @@ internal class AgentWatchConnection(
                                 opened.close()
                                 throw IOException("Watch closed")
                             }
-                            opened.connect(InetSocketAddress(host,port),10_000)
+                            opened.connect(InetSocketAddress(host,port),SshTiming.watch.connectMs)
                             return opened
                         }
                         override fun getInputStream(s:Socket)=s.getInputStream()
                         override fun getOutputStream(s:Socket)=s.getOutputStream()
                     })
-                    transport.setHostKeyRepository(pin)
-                    transport.setConfig("StrictHostKeyChecking","yes")
-                    transport.setConfig("PreferredAuthentications","publickey")
-                    transport.setConfig("server_host_key","ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,"+
-                        "ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256")
-                    transport.setServerAliveInterval(15_000)
-                    transport.setServerAliveCountMax(3)
-                    try { transport.connect(10_000) }
+                    SshTransport.configure(transport,pin,SshTiming.watch)
+                    try { transport.connect(SshTiming.watch.connectMs) }
                     catch(error:JSchException) {
                         if(pin.rejected!=null) throw WatchStopped(AgentWatchState.PIN_FAILED)
                         val message=error.message.orEmpty()
@@ -128,7 +121,7 @@ internal class AgentWatchConnection(
         val command=transport.openChannel("exec") as ChannelExec
         command.setPty(false)
         command.setAgentForwarding(false)
-        command.setCommand(TuiAgents.resolve("status server --json",namedSession))
+        command.setCommand(TuiAgents.resolve(listOf("status","server","--json"),namedSession))
         val input=BufferedInputStream(command.inputStream)
         try {
             return timed(command) {
