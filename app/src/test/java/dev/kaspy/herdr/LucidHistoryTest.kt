@@ -75,4 +75,26 @@ class LucidHistoryTest {
             .map {it.lines.single()})
         assertEquals(history.size,transcript.size)
     }
+
+    @Test fun pendingApprovalsKeepArrivalOrderIndependentlyOfTheirIds() {
+        val pending=mutableListOf<JSONObject>()
+        val first=JSONObject().put("permissionId","perm_99").put("title","First")
+        val second=JSONObject().put("permissionId","perm_10").put("title","Second")
+        addLucidPermission(pending,first)
+        addLucidPermission(pending,second)
+        assertEquals(listOf("perm_99","perm_10"),pending.map {it.optString("permissionId")})
+
+        val updated=JSONObject().put("permissionId","perm_99").put("title","Updated")
+        addLucidPermission(pending,updated)
+        assertEquals(2,pending.size)
+        assertSame(updated,pending.first())
+        assertEquals("Updated",pending.first().optString("title"))
+
+        assertTrue(removeLucidPermission(pending,"perm_99"))
+        assertEquals("perm_10",pending.firstOrNull()?.optString("permissionId"))
+
+        assertFalse(removeLucidPermission(pending,"perm_404"))
+        assertSame(second,lucidPermission(pending,"perm_10"))
+        assertNull(lucidPermission(pending,"perm_99"))
+    }
 }

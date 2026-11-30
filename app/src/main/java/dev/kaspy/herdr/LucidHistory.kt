@@ -78,6 +78,24 @@ internal fun lucidActivity(history:List<JSONObject>):String? {
     return null
 }
 
+/** Pending approvals in arrival order; a re-delivered ID updates in place. */
+internal fun addLucidPermission(pending:MutableList<JSONObject>,row:JSONObject) {
+    val id=row.optString("permissionId")
+    val index=pending.indexOfFirst {it.optString("permissionId")==id}
+    if(index<0) pending.add(row) else pending[index]=row
+}
+
+internal fun removeLucidPermission(pending:MutableList<JSONObject>,id:String):Boolean {
+    val index=pending.indexOfFirst {it.optString("permissionId")==id}
+    if(index<0) return false
+    pending.removeAt(index)
+    return true
+}
+
+/** The pending approval with this ID, or null. */
+internal fun lucidPermission(pending:List<JSONObject>,id:String):JSONObject? =
+    pending.firstOrNull {it.optString("permissionId")==id}
+
 /** Display-only groups. Wire history, replay, and voice forwarding keep their original events. */
 internal sealed interface LucidTranscriptItem {
     data class Event(val row:JSONObject):LucidTranscriptItem

@@ -69,7 +69,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
 ) {
     val scope=rememberCoroutineScope()
     val history=remember { mutableStateListOf<JSONObject>() }
-    val permissions=remember { mutableStateMapOf<String,JSONObject>() }
+    val permissions=remember { mutableStateListOf<JSONObject>() }
     var body by remember {mutableStateOf("")}
     var instance by remember {mutableStateOf("")}
     var after by remember {mutableLongStateOf(0)}
@@ -153,7 +153,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                                 }
                                 "pendingPermission" -> {
                                     check(receivedHello && !ready)
-                                    permissions[row.optString("permissionId")]=row
+                                    addLucidPermission(permissions,row)
                                 }
                                 "synced" -> {
                                     check(row.optLong("seq")==after)
@@ -194,10 +194,10 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                                     after=seq
                                     if(ready) voiceLink.event(row)
                                     when(row.optString("type")) {
-                                        "permission" -> if(ready) permissions[row.optString("permissionId")]=row
+                                        "permission" -> if(ready) addLucidPermission(permissions,row)
                                         "permissionResolved" -> if(ready) {
                                             val permissionId=row.optString("permissionId")
-                                            permissions.remove(permissionId)
+                                            removeLucidPermission(permissions,permissionId)
                                             if(reviewedPermissionId==permissionId) reviewedPermissionId=null
                                         }
                                         "user" -> if(ready) {
@@ -329,7 +329,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                                 lucidSafeDisplay(listOf(entry.optString("text"),entry.optString("status"))
                                     .filter(String::isNotBlank).joinToString(" · "))
                             }.filter(String::isNotBlank))
-                            "permission" -> if(row.optString("permissionId") !in permissions) {
+                            "permission" -> if(lucidPermission(permissions,row.optString("permissionId"))==null) {
                                 val id=row.optString("permissionId")
                                 val result=history.lastOrNull {it.optString("type")=="permissionResolved" && it.optString("permissionId")==id}
                                 val outcome=when {
@@ -356,8 +356,8 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
             },
             composer={
                 notice?.let {Text(it,Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
-                // Keep the oldest pending approval reachable above the compose box.
-                val permission=permissions.values.minByOrNull {it.optString("permissionId").substringAfter("perm_").toLongOrNull() ?: Long.MAX_VALUE}
+                // Arrival order keeps the oldest pending approval first above the compose box.
+                val permission=permissions.firstOrNull()
                 if(permission!=null && !overlay) {
                     val id=permission.optString("permissionId")
                     LucidApprovalCard(
@@ -367,7 +367,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                         submitting=hasPending(LucidPendingKind.DECISION),
                         onToggle={reviewedPermissionId=if(reviewedPermissionId==id) null else id},
                         onDecision={optionId ->
-                            if(ready && id in permissions && !hasPending(LucidPendingKind.DECISION)) {
+                            if(ready && lucidPermission(permissions,id)!=null && !hasPending(LucidPendingKind.DECISION)) {
                                 val request=UUID.randomUUID().toString()
                                 val payload=JSONObject().put("permissionId",id)
                                 if(optionId==null) payload.put("cancel",true) else payload.put("optionId",optionId)
