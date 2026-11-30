@@ -9,6 +9,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +18,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
@@ -69,10 +72,15 @@ internal fun LiveVoiceCallBar(voice:PocketLiveVoice,avatarScope:AgentAvatarScope
             Row(Modifier.fillMaxWidth().padding(start=10.dp,end=6.dp,top=6.dp,bottom=6.dp),
                 verticalAlignment=Alignment.CenterVertically) {
                 AgentFaceAvatar(avatarScope,avatarAddress,status=null,statusDescription=null,diameter=32.dp)
-                Column(Modifier.weight(1f).padding(horizontal=8.dp)) {
-                    Text(status,style=MaterialTheme.typography.labelLarge,maxLines=1,
-                        overflow=TextOverflow.Ellipsis)
-                    LiveVoiceLevel(if(active) voice.level else 0f)
+                BoxWithConstraints(Modifier.weight(1f).padding(start=8.dp,end=4.dp)) {
+                    // Reserve some room for the waveform even on narrow screens or at large text sizes.
+                    val labelMax=(maxWidth-26.dp).coerceAtLeast(0.dp)
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
+                        horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                        Text(status,modifier=Modifier.widthIn(max=labelMax),style=MaterialTheme.typography.labelLarge,
+                            maxLines=1,overflow=TextOverflow.Ellipsis)
+                        LiveVoiceLevel(if(active) voice.level else 0f,Modifier.weight(1f))
+                    }
                 }
                 LiveVoiceAudioControls(voice)
                 Surface(onClick={voice.stop(finish=true)},shape=CircleShape,
@@ -94,17 +102,21 @@ internal fun LiveVoiceCallBar(voice:PocketLiveVoice,avatarScope:AgentAvatarScope
     }
 }
 
-@Composable private fun LiveVoiceLevel(level:Float) {
+@Composable private fun LiveVoiceLevel(level:Float,modifier:Modifier) {
     val target=level.takeIf {it.isFinite()}?.coerceIn(0f,1f) ?: 0f
     val value=if(ValueAnimator.areAnimatorsEnabled())
         animateFloatAsState(target,tween(110),label="Voice level").value else target
-    Canvas(Modifier.size(width=32.dp,height=14.dp)) {
-        val levels=floatArrayOf(.21f,.62f,.91f,.39f,.74f,.21f)
-        for(i in levels.indices) {
-            val x=size.width*(2+4*i)/24f
-            val half=size.height*levels[i]*(.2f+.8f*value)/2f
+    Canvas(modifier.height(22.dp)) {
+        val stroke=1.9.dp.toPx()
+        if(size.width<stroke) return@Canvas
+        val levels=floatArrayOf(.21f,.62f,.91f,.39f,.74f,.48f,.31f)
+        val count=(size.width/5.dp.toPx()).toInt().coerceAtLeast(1)
+        val spacing=size.width/count
+        for(i in 0 until count) {
+            val x=(i+.5f)*spacing
+            val half=size.height*levels[i%levels.size]*(.2f+.8f*value)/2f
             drawLine(PocketInk,Offset(x,size.height/2-half),Offset(x,size.height/2+half),
-                strokeWidth=1.9.dp.toPx(),cap=StrokeCap.Round)
+                strokeWidth=stroke,cap=StrokeCap.Round)
         }
     }
 }
