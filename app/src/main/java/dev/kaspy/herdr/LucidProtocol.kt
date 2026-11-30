@@ -76,18 +76,15 @@ internal fun lucidSafeDisplay(text:String,max:Int=16000)=text.take(max).filterNo
 }
 
 
-internal data class LucidBashApproval(val command:String,val cwd:String)
+internal data class LucidApprovalOption(val id:String,val name:String)
+internal data class LucidApprovalCardModel(val title:String,val description:String,val detail:String,
+    val options:List<LucidApprovalOption>,val cancelLabel:String)
 
-internal fun lucidBashApproval(row:JSONObject):LucidBashApproval? {
-    val shell=row.optJSONObject("shell") ?: return null
-    val command=shell.opt("command") as? String ?: return null
-    val cwd=shell.opt("cwd") as? String ?: return null
-    // Never display a sanitized or truncated substitute for a command we can approve.
-    fun reviewable(value:String,max:Int,multiLine:Boolean):Boolean =
-        value.isNotBlank() && value.length<=max && value.none { ch ->
-            !(multiLine && ch=='\n') && (ch.isISOControl() || ch.category in setOf(
-                CharCategory.FORMAT,CharCategory.LINE_SEPARATOR,CharCategory.PARAGRAPH_SEPARATOR))
-        }
-    if(!reviewable(command,8000,true) || !reviewable(cwd,1024,false) || !cwd.startsWith("/")) return null
-    return LucidBashApproval(command,cwd)
+internal fun readLucidApprovalCard(row:JSONObject):LucidApprovalCardModel {
+    val options=row.optJSONArray("options")
+    return LucidApprovalCardModel(row.getString("title"),row.optString("description"),row.optString("detail"),
+        (0 until (options?.length() ?: 0)).map { index ->
+            val option=requireNotNull(options).getJSONObject(index)
+            LucidApprovalOption(option.optString("id"),option.getString("name"))
+        },row.getString("cancelLabel"))
 }

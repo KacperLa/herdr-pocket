@@ -37,7 +37,6 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -117,7 +116,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                 val live=tunnel ?: throw IOException()
                 closeTunnel={live.close()}
                 coroutineScope {
-                    val hello=JSONObject().put("op","hello").put("version",1)
+                    val hello=JSONObject().put("op","hello").put("version",2)
                         .put("paneId",paneId).put("herdrSession",herdrSession).put("instance",instance).put("after",after)
                     val writer=launch(Dispatchers.IO) {
                         fun write(row:JSONObject){live.output.write((row.toString()+"\n").toByteArray(Charsets.UTF_8));live.output.flush()}
@@ -135,7 +134,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                             val row=withContext(Dispatchers.IO) {readLucidRecord(stream)} ?: break
                             when(row.optString("type")) {
                                 "hello" -> {
-                                    check(row.optInt("version")==1)
+                                    check(row.optInt("version")==2)
                                     if(herdrSession!=null) check(row.opt("paneId")==paneId && row.opt("herdrSession")==herdrSession)
                                     receivedHello=true
                                     handshakeTimer.cancel()
@@ -149,8 +148,11 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                                     canCancelTurn=row.optBoolean("canCancelTurn")
                                     activeTurnSeq=row.optLong("activeTurnSeq",0)
                                     permissions.clear()
-                                    row.events("pending").forEach {permissions[it.optString("permissionId")]=it}
                                     if(row.optBoolean("truncated")) notice="Earlier messages expired."
+                                }
+                                "pendingPermission" -> {
+                                    check(receivedHello && !ready)
+                                    permissions[row.optString("permissionId")]=row
                                 }
                                 "synced" -> {
                                     check(row.optLong("seq")==after)
@@ -177,7 +179,14 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                                         }
                                     } else if(ordinaryRequest && !row.optBoolean("ok")) notice="Lucid didn’t accept the request. Check the conversation before trying again."
                                 }
-                                "error" -> {status="The host’s Lucid bridge rejected the connection."; break}
+                                "error" -> {
+                                    status=when(row.optString("error")) {
+                                        "protocol_version" -> "Lucid and Pocket chat versions don’t match. Update both to the paired versions."
+                                        "authentication_failed" -> "Lucid rejected this chat connection. Check the selected pane and host version."
+                                        else -> "The host’s Lucid bridge rejected the connection."
+                                    }
+                                    break
+                                }
                                 else -> {
                                     val seq=row.optLong("seq")
                                     if(seq!=after+1) throw IOException("Lucid event sequence changed")
@@ -202,8 +211,9 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                                     }
                                     val follow=ready && !list.isScrollInProgress && !list.canScrollForward
                                     activity=lucidActivityUpdate(activity,row)
-                                    val historyRow=if(row.optString("type")=="permission" && row.has("shell"))
-                                        JSONObject(row.toString()).apply {remove("shell")}
+                                    val historyRow=if(row.optString("type")=="permission")
+                                        JSONObject().put("type","permission").put("seq",seq)
+                                            .put("permissionId",row.optString("permissionId"))
                                     else row
                                     appendLucidHistory(history,historyRow)
                                     if(history.size>250) history.removeAt(0)
@@ -321,13 +331,12 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                             "permission" -> if(row.optString("permissionId") !in permissions) {
                                 val id=row.optString("permissionId")
                                 val result=history.lastOrNull {it.optString("type")=="permissionResolved" && it.optString("permissionId")==id}
-                                val chosen=row.events("options").firstOrNull {it.optString("id")==result?.optString("optionId")}
                                 val outcome=when {
-                                    result?.optBoolean("cancelled")==true || chosen?.optString("kind")=="reject_once" -> "Declined"
-                                    chosen?.optString("kind")=="allow_once" -> "Allowed once"
+                                    result?.optBoolean("cancelled")==true -> "Approval canceled"
+                                    result!=null -> "Approval answered"
                                     else -> "Approval closed"
                                 }
-                                Text("$outcome · "+lucidSafeDisplay(row.optString("title"),500),style=MaterialTheme.typography.bodyMedium)
+                                Text(outcome,style=MaterialTheme.typography.bodyMedium)
                             }
                             "image" -> LucidInlineImage(row)
                             "done" -> when(row.optString("reason")) {
@@ -411,47 +420,33 @@ private fun LucidApprovalCard(
     onToggle:()->Unit,
     onDecision:(String?)->Unit,
 ) {
-    val detail=lucidSafeDisplay(permission.optString("detail"),1000)
-    val shell=lucidBashApproval(permission)
-    val allowReview=if(permission.has("shell")) shell!=null else detail.isNotBlank()
-    val options=permission.events("options").filter {
-        it.optString("id").isNotBlank() && it.optString("kind") in setOf("allow_once","reject_once")
-    }
-    val hasReject=options.any {it.optString("kind")=="reject_once"}
-    val heading=if(shell!=null) "Bash approval needed" else "Approval needed"
-    val headingText=if(count>1) "$heading · $count pending" else heading
+    val card=readLucidApprovalCard(permission)
+    val headingText=if(count>1) "Approval needed · $count pending" else "Approval needed"
     Surface(shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.surface,
         border=BorderStroke(1.dp,MaterialTheme.colorScheme.outlineVariant)) {
         Column(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp)) {
             Text(headingText,style=MaterialTheme.typography.labelLarge,
                 modifier=Modifier.semantics {heading();liveRegion=LiveRegionMode.Polite})
-            Text(lucidSafeDisplay(permission.optString("title"),500).ifBlank {"Tool permission"},
-                style=MaterialTheme.typography.bodyMedium,maxLines=if(expanded) 3 else 2,overflow=TextOverflow.Ellipsis)
+            if(!expanded) Text(card.title,style=MaterialTheme.typography.bodyMedium,
+                maxLines=2,overflow=TextOverflow.Ellipsis)
             Row(verticalAlignment=Alignment.CenterVertically) {
                 TextButton(onClick=onToggle) {Text(if(expanded) "Hide details" else "Review")}
-                if(!expanded || !hasReject) TextButton(enabled=!submitting,onClick={onDecision(null)}) {Text("Decline")}
                 if(submitting) Text("Sending…",Modifier.semantics {liveRegion=LiveRegionMode.Polite})
             }
             if(expanded) {
-                Column(Modifier.heightIn(max=160.dp).verticalScroll(rememberScrollState())) {
-                    if(shell!=null) {
-                        Text("Working directory",style=MaterialTheme.typography.labelMedium)
-                        SelectionContainer {Text(shell.cwd,fontFamily=FontFamily.Monospace)}
-                        Text("Command",style=MaterialTheme.typography.labelMedium)
-                        SelectionContainer {Text(shell.command,fontFamily=FontFamily.Monospace)}
-                        HorizontalDivider()
-                    } else if(detail.isNotBlank()) {
-                        SelectionContainer {Text(detail,style=MaterialTheme.typography.bodySmall)}
-                        HorizontalDivider()
-                    }
-                    options.take(8).forEach {option ->
-                        val allow=option.optString("kind")=="allow_once"
-                        val name=lucidSafeDisplay(option.optString("name"),160)
-                        // Only offer Allow for requests with a reviewable preview.
-                        TextButton(enabled=!submitting && (!allow || allowReview),onClick={onDecision(option.optString("id"))}) {
-                            Text((if(allow) "Allow once" else "Reject") + if(name.isNotBlank()) ": $name" else "")
+                Column(Modifier.heightIn(max=180.dp).fillMaxWidth().verticalScroll(rememberScrollState())) {
+                    SelectionContainer {
+                        Column {
+                            Text(card.title,style=MaterialTheme.typography.bodyMedium)
+                            if(card.description.isNotEmpty()) Text(card.description,style=MaterialTheme.typography.bodySmall)
+                            if(card.detail.isNotEmpty()) Text(card.detail,style=MaterialTheme.typography.bodySmall)
                         }
                     }
+                    HorizontalDivider()
+                    card.options.forEach {option ->
+                        TextButton(enabled=!submitting,onClick={onDecision(option.id)}) {Text(option.name)}
+                    }
+                    TextButton(enabled=!submitting,onClick={onDecision(null)}) {Text(card.cancelLabel)}
                 }
             }
         }
