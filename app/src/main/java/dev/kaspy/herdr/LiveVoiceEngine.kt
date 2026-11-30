@@ -91,7 +91,7 @@ internal class LiveVoiceEngine(
                             audioRoute.start()
                             ready.set(true)
                         }
-                        socket.allowSessionIdle()
+                        socket.startSessionHeartbeat()
                         update(LiveVoiceState.LISTENING)
                         if(!closed.get()) {
                             player.set(worker("pocket-live-playback",::play))
@@ -121,8 +121,9 @@ internal class LiveVoiceEngine(
                         return
                     }
                     is LiveVoiceProtocol.Event.ProgressAck ->
-                        if(event.clientEventId.startsWith(LiveVoiceProtocol.PROGRESS_EVENT_PREFIX))
-                            onDiagnostic(LiveDiagnostics.Event.PROGRESS_ACCEPTED)
+                        onDiagnostic(LiveDiagnostics.Event.PROGRESS_ACCEPTED)
+                    LiveVoiceProtocol.Event.CancellationNoteAck ->
+                        onDiagnostic(LiveDiagnostics.Event.CANCELLATION_NOTE_ACCEPTED)
                     is LiveVoiceProtocol.Event.OperationFault -> {
                         if(!event.fault.recoverable(profile,sessionStarted))
                             throw Setup("The Live endpoint reported a voice error.")
@@ -133,6 +134,10 @@ internal class LiveVoiceEngine(
                     is LiveVoiceProtocol.Event.CommandError -> {
                         if(event.clientEventId.startsWith(LiveVoiceProtocol.PROGRESS_EVENT_PREFIX)) {
                             onDiagnostic(LiveDiagnostics.Event.PROGRESS_REJECTED)
+                            continue
+                        }
+                        if(event.clientEventId.startsWith(LiveVoiceProtocol.CANCELLATION_NOTE_PREFIX)) {
+                            onDiagnostic(LiveDiagnostics.Event.CANCELLATION_NOTE_REJECTED)
                             continue
                         }
                         if(!completeReadback(event.clientEventId,LiveReadback.Delivery.REJECTED) &&
@@ -319,14 +324,22 @@ internal class LiveVoiceEngine(
         return pending.acknowledgement.complete(delivery)
     }
 
-    fun offerProgress(id:String,text:String) {
+    fun offerProgress(text:String) {
         if(profile!=LiveVoiceProfile.FOSS_LIVE || !ready.get() || closed.get() || finishing.get()) return
         val eventId=LiveVoiceProtocol.PROGRESS_EVENT_PREFIX+java.util.UUID.randomUUID()
-        val message=LiveVoiceProtocol.progress(id,text,eventId) ?: return
+        val message=LiveVoiceProtocol.progress(text,eventId) ?: return
         // Log the attempt before the read thread can observe the ack.
         onDiagnostic(LiveDiagnostics.Event.PROGRESS_ATTEMPTED)
         if(runCatching {socket.text(message)}.isFailure)
             onDiagnostic(LiveDiagnostics.Event.PROGRESS_WRITE_FAILED)
+    }
+
+    fun noteCancelledDelegation(id:String) {
+        if(profile!=LiveVoiceProfile.FOSS_LIVE || !ready.get() || closed.get() || finishing.get()) return
+        val eventId=LiveVoiceProtocol.CANCELLATION_NOTE_PREFIX+java.util.UUID.randomUUID()
+        val message=LiveVoiceProtocol.cancelledDelegationNote(id,eventId) ?: return
+        if(runCatching {socket.text(message)}.isFailure)
+            onDiagnostic(LiveDiagnostics.Event.CANCELLATION_NOTE_WRITE_FAILED)
     }
 
     fun commentary(id:String,text:String) {

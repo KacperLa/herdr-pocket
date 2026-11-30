@@ -10,26 +10,50 @@ class LiveReadbackTest {
     private val gpt=LiveVoiceProfile.GPT_LIVE
 
     @Test fun fossUsesScalarAndUtf8LimitsWithoutChangingUnicodeOrOrder() {
-        val prose="First item. Next résumé and 路線. ".repeat(200).trim()
-        assertTrue(prose.toByteArray().size>350)
-        val chunks=requireNotNull(LiveReadback.plan(foss,prose))
+        val sentence = "First item. Next résumé and 路線."
+        val prose = List(200) { sentence }.joinToString(" ")
+        val chunks = requireNotNull(LiveReadback.plan(foss,prose))
         assertTrue(chunks.size>1)
         assertTrue(chunks.all(LiveReadback::validFossAppend))
+        assertTrue(chunks.all { it.trimEnd().endsWith(".") })
         assertEquals(prose,chunks.joinToString(""))
         assertEquals(1,LiveReadback.plan(foss,"🙂".repeat(2000))?.size)
-        assertEquals(2,LiveReadback.plan(foss,"🙂".repeat(3999))?.size)
-        assertNull(LiveReadback.plan(foss,"🙂".repeat(4000))) // Two frames + required separator.
+        val unicodeSentence = "🙂".repeat(1999) + "。"
+        assertEquals(listOf(unicodeSentence,unicodeSentence),LiveReadback.plan(foss,unicodeSentence.repeat(2)))
+        assertNull(LiveReadback.plan(foss,unicodeSentence.repeat(2) + "A")) // Extra frame + two required separators.
+        assertNull(LiveReadback.plan(foss,"🙂".repeat(3999))) // No meaningful split.
         assertNull(LiveReadback.plan(foss,"a".repeat(16001)))
         assertNull(LiveReadback.plan(foss,"broken \ud800"))
     }
 
-    @Test fun fossDoesNotTurnFencedCodeIntoSpokenProseAcrossFrames() {
-        val fenced="```\n"+ "code ".repeat(130) +"\n```"
-        val reply="word ".repeat(370)+fenced+" after."+" more".repeat(350)
-        val parts=requireNotNull(LiveReadback.plan(foss,reply))
-        assertEquals(reply,parts.joinToString(""))
-        assertTrue(parts.any {fenced in it})
-        assertNull(LiveReadback.plan(foss,"prose ```"+ "c".repeat(2100) +"``` more"))
+    @Test fun fossPrefersParagraphBoundariesAndOtherwiseKeepsSentencesWhole() {
+        val first = "This is a paragraph without a full stop".repeat(30) + "\n\t\n"
+        val second = "One complete finding. Another complete finding. ".repeat(20).trimEnd()
+        val parts = requireNotNull(LiveReadback.plan(foss,first+second))
+        assertEquals(listOf(first,second),parts)
+
+        val intro = "Completed the first check. "
+        val long = "X" + "x".repeat(1949) + " Dr. Example confirmed the overall result."
+        assertEquals(listOf(intro,long),LiveReadback.plan(foss,intro+long))
+        assertNull(LiveReadback.plan(foss,"One ".repeat(501)+"sentence"))
+    }
+
+    @Test fun fossDoesNotSplitFencedCodeOrLinks() {
+        val first = "The check passed. ".repeat(105) + "\n\n"
+        val last = "\n\nThe final step passed."
+        for (marker in listOf("```", "~~~")) {
+            val fenced = marker+"kotlin\n" + "Code One. Code Two.\n".repeat(30) + marker
+            val reply = first + fenced + last
+            val parts = requireNotNull(LiveReadback.plan(foss,reply))
+            assertEquals(reply,parts.joinToString(""))
+            assertTrue(parts.any {fenced in it})
+            assertNull(LiveReadback.plan(foss,"prose "+marker+"c".repeat(2100)+marker+" more"))
+        }
+
+        val link = "[" + "Linked. Label. ".repeat(40) + "Target](https://example.test)"
+        val parts = requireNotNull(LiveReadback.plan(foss,first+link+last))
+        assertEquals(first+link+last,parts.joinToString(""))
+        assertTrue(parts.any {link in it})
     }
 
     @Test fun gptLeavesTokenEnforcementToSingleProviderAppend() {

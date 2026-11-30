@@ -18,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal data class LucidLiveAnchor(val route:Any,val link:LucidVoiceLink) {
     fun same(other:LucidLiveAnchor?)=other!=null && other.route===route && other.link===link
@@ -51,6 +52,7 @@ internal class PocketLiveVoice(
         var engine:LiveVoiceEngine?=null
         var job:Job?=null
         var request:Job?=null
+        var control:Job?=null
         val transcript=LiveVoiceTranscript()
         val callerInput=LiveVoiceCallerInput()
         val seen=HashSet<String>()
@@ -259,73 +261,137 @@ internal class PocketLiveVoice(
             is LiveVoiceProtocol.Event.Delegation -> {
                 if(active.seen.size>=512 || !active.seen.add(event.id)) return
                 diagnostics.event(LiveDiagnostics.Event.DELEGATION)
-                if(active.request?.isActive==true) {
+                val previous=active.request?.takeIf {it.isActive}
+                if(active.control?.isActive==true) {
                     diagnostics.event(LiveDiagnostics.Event.DELEGATION_BUSY)
-                    scope.launch { say(active,event.id,"One request is already in progress. Nothing else was sent.") }
-                } else active.request=scope.launch {
-                    var mayHaveSent=false
-                    try {
-                        if(active.profile!=LiveVoiceProfile.FOSS_LIVE) delay(650)
-                        ensure(active)
-                        val draft=if(active.profile==LiveVoiceProfile.FOSS_LIVE)
-                            event.task.orEmpty().replace(Regex("[\\p{Cc}\\s]+")," ").trim()
-                        else event.offset?.let(active.transcript::draft).orEmpty()
-                        val freshCallerInput=if(active.profile==LiveVoiceProfile.FOSS_LIVE)
-                            active.callerInput.claimAt(event.offset) else draft.isNotBlank()
-                        val lucid=active.anchor.link
-                        val rejection=LiveHandoffPolicy.rejection(freshCallerInput,draft)
-                        if(rejection!=null) {
-                            diagnostics.handoffRejected(rejection)
-                            say(active,event.id,when(rejection) {
-                                LiveHandoffPolicy.Rejection.NO_FRESH_CALLER_INPUT ->
-                                    "Pocket could not confirm a new voice request. Nothing was sent."
-                                LiveHandoffPolicy.Rejection.INVALID_PROMPT ->
-                                    "The voice request was invalid or too long. Nothing was sent."
-                                LiveHandoffPolicy.Rejection.APPROVAL_LIKE ->
-                                    "For approvals or short answers, use Lucid chat. Nothing was sent."
-                            })
-                            return@launch
+                    scope.launch {say(active,event.id,"Pocket is still checking the previous correction or stop request. Nothing else was sent.")}
+                } else if(previous!=null) {
+                    active.control=scope.launch {controlTurn(active,event,previous)}
+                } else {
+                    active.request=scope.launch {
+                        val draft=callerDraft(active,event) ?: return@launch
+                        when(LiveTaskControl.parse(draft)) {
+                            LiveTaskControl.Stop -> say(active,event.id,"There’s no active voice task to stop.")
+                            is LiveTaskControl.Correct -> say(active,event.id,"There’s no active voice task to correct. Nothing was sent.")
+                            null -> submitTurn(active,event.id,draft)
                         }
-                        ensure(active)
-                        var lastProgress=""
-                        var lastUpdate=0L
-                        diagnostics.event(LiveDiagnostics.Event.DELEGATION_SUBMIT_ATTEMPTED)
-                        mayHaveSent=true
-                        val completion=lucid.submit(draft) { progress ->
-                            val now=System.nanoTime()
-                            if(active.profile==LiveVoiceProfile.FOSS_LIVE && progress!=lastProgress &&
-                                (lastUpdate==0L || now-lastUpdate>=2_000_000_000L || progress=="The agent is waiting for approval in Lucid chat.")) {
-                                lastProgress=progress
-                                lastUpdate=now
-                                scope.launch {
-                                    if(lease===active && active.anchor.same(currentAnchor())) withContext(Dispatchers.IO) {
-                                        runCatching {active.engine?.offerProgress(event.id,progress)}
-                                    }
-                                }
-                            }
-                        }
-                        if(completion==null || !lucid.isCurrent(completion)) {
-                            diagnostics.event(LiveDiagnostics.Event.LUCID_REPLY_UNVERIFIED)
-                            say(active,event.id,"Pocket could not verify a completed Lucid reply. Check Lucid chat before trying again.")
-                            return@launch
-                        }
-                        diagnostics.event(LiveDiagnostics.Event.LUCID_REPLY_VERIFIED)
-                        readBack(active,event.id,completion.text) {lucid.isCurrent(completion)}
-                    } catch(timeout:kotlinx.coroutines.TimeoutCancellationException) {
-                        diagnostics.event(LiveDiagnostics.Event.LUCID_TIMEOUT)
-                        say(active,event.id,if(mayHaveSent) "Lucid did not confirm the result. Check the chat before retrying."
-                            else "Lucid did not respond. Nothing was sent.")
-                    } catch(cancelled:CancellationException) {
-                        throw cancelled
-                    } catch(_:Exception) {
-                        diagnostics.event(LiveDiagnostics.Event.LUCID_OPERATION_FAILED)
-                        say(active,event.id,if(mayHaveSent) "Pocket could not verify the request. Check Lucid chat before sending again."
-                            else "Pocket could not verify this Lucid chat. Nothing was sent.")
                     }
                 }
             }
             else -> Unit
         }
+    }
+
+    private suspend fun callerDraft(active:Lease,event:LiveVoiceProtocol.Event.Delegation):String? {
+        if(active.profile!=LiveVoiceProfile.FOSS_LIVE) delay(650)
+        ensure(active)
+        val draft=if(active.profile==LiveVoiceProfile.FOSS_LIVE)
+            event.task.orEmpty().replace(Regex("[\\p{Cc}\\s]+")," ").trim()
+        else event.offset?.let(active.transcript::draft).orEmpty()
+        val fresh=if(active.profile==LiveVoiceProfile.FOSS_LIVE)
+            active.callerInput.claimAt(event.offset) else draft.isNotBlank()
+        if(!fresh) {
+            diagnostics.handoffRejected(LiveHandoffPolicy.Rejection.NO_FRESH_CALLER_INPUT)
+            say(active,event.id,"Pocket could not confirm a new voice request. Nothing was sent.")
+            return null
+        }
+        if(!LucidVoicePrompt.valid(draft)) {
+            diagnostics.handoffRejected(LiveHandoffPolicy.Rejection.INVALID_PROMPT)
+            say(active,event.id,"The voice request was invalid or too long. Nothing was sent.")
+            return null
+        }
+        return draft
+    }
+
+    private suspend fun controlTurn(active:Lease,event:LiveVoiceProtocol.Event.Delegation,previous:Job) {
+        val draft=callerDraft(active,event) ?: return
+        val command=LiveTaskControl.parse(draft)
+        if(command==null) {
+            diagnostics.event(LiveDiagnostics.Event.DELEGATION_BUSY)
+            say(active,event.id,if(LiveHandoffPolicy.rejection(true,draft)==LiveHandoffPolicy.Rejection.APPROVAL_LIKE)
+                "For approvals or short answers, use Lucid chat. Nothing was sent."
+                else "The agent is still working. Say stop the task, or change the current task to followed by your corrected request.")
+            return
+        }
+        if(command is LiveTaskControl.Correct && rejectDraft(active,event.id,command.prompt)) return
+        ensure(active)
+        if(active.request!==previous || !previous.isActive) {
+            say(active,event.id,"The previous voice task is no longer running. Nothing else was sent.")
+            return
+        }
+        when(active.anchor.link.stopVoiceTurn()) {
+            LucidVoiceLink.StopOutcome.STOPPED -> {
+                previous.join()
+                ensure(active)
+                if(command is LiveTaskControl.Correct)
+                    active.request=scope.launch {submitTurn(active,event.id,command.prompt)}
+                else say(active,event.id,"Lucid confirmed that the previous voice task stopped.")
+            }
+            LucidVoiceLink.StopOutcome.NO_ACTIVE_TURN ->
+                say(active,event.id,"There’s no confirmed running voice task to stop. Nothing else was sent.")
+            LucidVoiceLink.StopOutcome.UNCONFIRMED ->
+                say(active,event.id,"Pocket couldn’t confirm that Lucid stopped the voice task. Check Lucid chat before retrying.")
+        }
+    }
+
+    private suspend fun rejectDraft(active:Lease,id:String,draft:String):Boolean {
+        val rejection=LiveHandoffPolicy.rejection(true,draft) ?: return false
+        diagnostics.handoffRejected(rejection)
+        say(active,id,if(rejection==LiveHandoffPolicy.Rejection.APPROVAL_LIKE)
+            "For approvals or short answers, use Lucid chat. Nothing was sent."
+            else "The voice request was invalid or too long. Nothing was sent.")
+        return true
+    }
+
+    private suspend fun submitTurn(active:Lease,id:String,draft:String) {
+        val sharingProgress=AtomicBoolean(true)
+        var mayHaveSent=false
+        try {
+            if(rejectDraft(active,id,draft)) return
+            ensure(active)
+            val lucid=active.anchor.link
+            var lastProgress=""
+            var lastUpdate=0L
+            diagnostics.event(LiveDiagnostics.Event.DELEGATION_SUBMIT_ATTEMPTED)
+            mayHaveSent=true
+            val completion=lucid.submit(draft) {progress ->
+                val now=System.nanoTime()
+                if(active.profile==LiveVoiceProfile.FOSS_LIVE && progress!=lastProgress &&
+                    (lastUpdate==0L || now-lastUpdate>=2_000_000_000L || progress==LucidVoiceLink.APPROVAL_PROGRESS)) {
+                    lastProgress=progress
+                    lastUpdate=now
+                    scope.launch {
+                        if(lease===active && active.anchor.same(currentAnchor())) withContext(Dispatchers.IO) {
+                            if(sharingProgress.get()) active.engine?.offerProgress(progress)
+                        }
+                    }
+                }
+            }
+            sharingProgress.set(false)
+            if(completion==null || !lucid.isCurrent(completion)) {
+                diagnostics.event(LiveDiagnostics.Event.LUCID_REPLY_UNVERIFIED)
+                say(active,id,"Pocket could not verify a completed Lucid reply. Check Lucid chat before trying again.")
+                return
+            }
+            diagnostics.event(LiveDiagnostics.Event.LUCID_REPLY_VERIFIED)
+            readBack(active,id,completion.text) {lucid.isCurrent(completion)}
+        } catch(stopped:LucidVoiceLink.TurnStopped) {
+            sharingProgress.set(false)
+            ensure(active)
+            if(active.control?.isActive==true) {
+                withContext(Dispatchers.IO) {active.engine?.noteCancelledDelegation(id)}
+            } else say(active,id,"Lucid stopped the voice task.")
+        } catch(timeout:kotlinx.coroutines.TimeoutCancellationException) {
+            diagnostics.event(LiveDiagnostics.Event.LUCID_TIMEOUT)
+            say(active,id,if(mayHaveSent) "Lucid did not confirm the result. Check the chat before retrying."
+                else "Lucid did not respond. Nothing was sent.")
+        } catch(cancelled:CancellationException) {
+            throw cancelled
+        } catch(_:Exception) {
+            diagnostics.event(LiveDiagnostics.Event.LUCID_OPERATION_FAILED)
+            say(active,id,if(mayHaveSent) "Pocket could not verify the request. Check Lucid chat before sending again."
+                else "Pocket could not verify this Lucid chat. Nothing was sent.")
+        } finally {sharingProgress.set(false)}
     }
 
     private suspend fun readBack(active:Lease,id:String,text:String,stillAgent:suspend ()->Boolean) {
@@ -335,7 +401,9 @@ internal class PocketLiveVoice(
         val parts=LiveReadback.plan(active.profile,content)
         if(parts==null) {
             diagnostics.event(LiveDiagnostics.Event.LUCID_REPLY_OUTSIDE_LIMIT)
-            notice="This reply exceeds the Live endpoint's readback size. The full reply is in Lucid chat; Pocket did not cut or send it."
+            notice=if(active.profile==LiveVoiceProfile.FOSS_LIVE)
+                "This reply won’t fit without breaking up a passage. The full reply is in Lucid chat; Pocket didn’t send a partial reply."
+            else "This reply exceeds the Live endpoint’s readback size. The full reply is in Lucid chat; Pocket didn’t send it."
             return
         }
         val epoch=engine.readbackEpoch()
@@ -378,14 +446,18 @@ internal class PocketLiveVoice(
 
     fun chooseOutput(id:Int?) {
         val active=lease ?: return
-        if(!phase.canControlAudio || !active.anchor.same(currentAnchor())) return
+        if(!phase.canControlAudio || !active.anchor.same(currentAnchor())) {
+            return
+        }
         audioNotice=if(active.engine?.chooseOutput(id)==true) null
             else app.getString(R.string.live_voice_output_failed)
     }
 
     fun toggleMicMuted() {
         val active=lease ?: return
-        if(!phase.canControlAudio || !active.anchor.same(currentAnchor())) return
+        if(!phase.canControlAudio || !active.anchor.same(currentAnchor())) {
+            return
+        }
         val muted=!micMuted
         if(active.engine?.setMicMuted(muted)==true) micMuted=muted
     }
@@ -400,6 +472,7 @@ internal class PocketLiveVoice(
         micMuted=false
         audioNotice=null
         level=0f
+        active?.control?.cancel()
         active?.request?.cancel()
         active?.routeWatch?.cancel()
         active?.job?.cancel()

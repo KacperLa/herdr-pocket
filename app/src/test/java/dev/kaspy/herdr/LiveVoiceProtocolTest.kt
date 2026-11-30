@@ -36,10 +36,31 @@ class LiveVoiceProtocolTest {
             """{"type":"session.started","session":{"id":"live_fixture","audio":{"format":{"type":"audio/pcmu","rate":8000}}}}"""))
     }
 
+    @Test fun verifiedCancellationNoteIsQuietAndTaggedToTheOldTask() {
+        val id="pocket-cancellation-note-fixture"
+        val note=JSONObject(checkNotNull(LiveVoiceProtocol.cancelledDelegationNote("del_old",id)))
+        assertEquals("session.thinking.append",note.getString("type"))
+        assertEquals("del_old",note.getString("delegation_id"))
+        assertTrue(note.getString("content").contains("verified"))
+        assertNull(LiveVoiceProtocol.cancelledDelegationNote("","pocket-cancellation-note-fixture"))
+        assertEquals(LiveVoiceProtocol.Event.CancellationNoteAck,LiveVoiceProtocol.parse(
+            """{"type":"session.thinking.appended","client_event_id":"$id"}"""))
+    }
+
     @Test fun progressAcknowledgementAndRecoverableFossWarningAreSeparate() {
         val id="pocket-progress-fixture"
-        val ack=LiveVoiceProtocol.parse("""{"type":"session.thinking.appended","client_event_id":"$id"}""")
+        val progress=JSONObject(checkNotNull(LiveVoiceProtocol.progress("The agent is waiting for approval in Lucid chat.",id)))
+        assertEquals("session.commentary.append",progress.getString("type"))
+        assertFalse(progress.has("delegation_id"))
+        assertEquals(id,progress.getString("event_id"))
+        assertTrue(progress.getString("content").contains("task still running"))
+        assertTrue(progress.getString("content").contains("waiting for approval"))
+        assertNull(LiveVoiceProtocol.progress(" ",id))
+        assertNull(LiveVoiceProtocol.progress("Update","pocket-readback-fixture"))
+        val ack=LiveVoiceProtocol.parse("""{"type":"session.commentary.appended","client_event_id":"$id"}""")
         assertEquals(LiveVoiceProtocol.Event.ProgressAck(id),ack)
+        assertEquals(LiveVoiceProtocol.Event.CommentaryAck("pocket-readback-fixture"),LiveVoiceProtocol.parse(
+            """{"type":"session.commentary.appended","client_event_id":"pocket-readback-fixture"}"""))
         val rejection=LiveVoiceProtocol.parse("""{"type":"error","error":{"type":"invalid_request_error","code":"event_not_permitted","client_event_id":"$id"}}""")
         assertEquals(LiveVoiceProtocol.Event.CommandError(id),rejection)
         val warning=LiveVoiceProtocol.parse("""{"type":"error","error":{"type":"server_error","code":"speech_http","message":"private text"}}""")

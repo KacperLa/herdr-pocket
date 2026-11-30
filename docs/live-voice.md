@@ -22,8 +22,12 @@ from the same session as the chat. Tool approvals stay in Lucid chat.
 
 Live calls are available only in Lucid chat. Voice requests go to the same
 conversation, and Pocket reads back only the verified reply to that request.
-FOSS-Live also receives public progress for tasks started in the call.
-Tool approvals remain manual in Lucid chat.
+FOSS-Live can speak progress for tasks started in the call, including when
+Lucid is waiting for approval. Tool approvals remain manual in Lucid chat.
+To stop a task started in the call, say “Stop the current task.” To replace it,
+say “Change the current task to …” and give the full corrected request. Pocket
+sends the replacement only after Lucid confirms the original stopped; stopping
+does not undo any work already done.
 
 During a call, tap the speaker icon to choose from Android's available call
 outputs. A check marks the current output. The phone earpiece uses the device's
@@ -37,9 +41,10 @@ are recorded in diagnostics without copying the request or reply text.
 
 Stored replies are not silently cropped or summarized. FOSS-Live receives up to
 2,000 Unicode scalars and 8,000 UTF-8 bytes per append, with 16,000 UTF-8 bytes
-per delegation counting separators. Pocket sends each part in order after the
-previous part is acknowledged and stops if the route changes or speech is
-interrupted. The service may reject a full speech queue or remove Markdown
+per delegation counting separators. Pocket splits at paragraph or complete
+sentence boundaries, sends each passage after the previous acknowledgement, and
+stops if the route changes or speech is interrupted. If a passage won’t fit, the
+full reply stays in Lucid chat. The service may reject a full speech queue or remove Markdown
 formatting and fenced code before synthesis. GPT-Live accepts one append up to
 its own 500-token limit and may paraphrase. A reply outside the transport limit
 stays in Lucid chat; ask the agent for a shorter reply. An unknown
