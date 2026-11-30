@@ -28,6 +28,17 @@ class LucidHistoryTest {
         assertFalse(history.any {it.optString("type")=="progress"})
     }
 
+    @Test fun activeProgressUpdatesAndResetsAtTurnBoundaries() {
+        val progress=frame(2,"progress").put("title","Checking\n files").put("status","running")
+        val activity=lucidActivityUpdate(null,progress)
+        assertEquals("Checking files · running",activity)
+        assertEquals(activity,lucidActivityUpdate(activity,frame(3,"progress")))
+        assertEquals(activity,lucidActivityUpdate(activity,frame(4,"text","Partial output")))
+        assertNull(lucidActivityUpdate(activity,frame(5,"done")))
+        assertNull(lucidActivityUpdate(activity,frame(6,"user")))
+        assertEquals("Reading",lucidActivityUpdate(null,frame(7,"progress").put("title","Reading")))
+    }
+
     @Test fun longRepliesDontDropTextOrAddAnAgentLabel() {
         val history=mutableListOf<JSONObject>()
         appendLucidHistory(history,frame(1,"text","x".repeat(48000)))
@@ -35,5 +46,33 @@ class LucidHistoryTest {
         assertEquals(48000,history.first().optString("text").length)
         assertEquals("!",history.last().optString("text"))
         assertTrue(history.last().optBoolean("continuesReply"))
+    }
+
+    @Test fun consecutiveProgressUsesOneStableGroupAndKeepsEachLine() {
+        val first=frame(2,"progress").put("title","Reading").put("status","running")
+        val second=frame(4,"progress").put("title","Checking")
+        val existing=listOf(frame(1,"user"),first)
+        val initial=lucidTranscriptItems(existing).last() as LucidTranscriptItem.Progress
+        val updates=lucidTranscriptItems(existing+listOf(frame(3,"progress"),second))
+        assertEquals(2,updates.size)
+        assertEquals(LucidTranscriptItem.Progress(initial.firstSeq,listOf("Reading · running","Checking")),updates.last())
+        assertEquals(2L,initial.firstSeq)
+    }
+
+    @Test fun messagesPlansApprovalsAndTurnEndKeepProgressGroupsSeparate() {
+        val separators=listOf("user","text","plan","permission","permissionResolved","image","done")
+        val history=mutableListOf<JSONObject>()
+        var seq=1
+        history.add(frame(seq++,"progress").put("title","First"))
+        separators.forEach {type ->
+            history.add(frame(seq++,type,"Message"))
+            history.add(frame(seq++,"progress").put("status",type))
+        }
+        val transcript=lucidTranscriptItems(history)
+        assertEquals(separators,transcript.filterIsInstance<LucidTranscriptItem.Event>()
+            .map {it.row.optString("type")})
+        assertEquals(listOf("First")+separators,transcript.filterIsInstance<LucidTranscriptItem.Progress>()
+            .map {it.lines.single()})
+        assertEquals(history.size,transcript.size)
     }
 }

@@ -71,6 +71,33 @@ internal fun readLucidRecord(input:InputStream,maxBytes:Int=410000):JSONObject? 
     }
 }
 
+private const val MAX_LUCID_CHAT_RECORD = 8 * 1024 * 1024
+
+/** A v3 chat record; large records carry a bounded UTF-8 byte length. */
+internal fun readLucidChatRecord(input:InputStream):JSONObject? {
+    val row=readLucidRecord(input) ?: return null
+    if(row.optString("type")!="largeRecord") return row
+    val size=row.optInt("bytes")
+    if(size !in 400001..MAX_LUCID_CHAT_RECORD) throw IOException("Invalid Lucid record size")
+    val payload=input.readNBytes(size)
+    if(payload.size!=size || input.read()!=10) throw IOException("Incomplete Lucid record")
+    return JSONObject(payload.toString(Charsets.UTF_8))
+}
+
 internal fun lucidSafeDisplay(text:String,max:Int=16000)=text.take(max).filterNot {
     (it.isISOControl() && it!='\n' && it!='\t') || it in '\u202A'..'\u202E' || it in '\u2066'..'\u2069'
+}
+
+
+internal data class LucidApprovalOption(val id:String,val name:String,val kind:String)
+internal data class LucidApprovalCardModel(val title:String,val description:String,val detail:String,
+    val options:List<LucidApprovalOption>,val cancelLabel:String)
+
+internal fun readLucidApprovalCard(row:JSONObject):LucidApprovalCardModel {
+    val options=row.optJSONArray("options")
+    return LucidApprovalCardModel(row.getString("title"),row.optString("description"),row.optString("detail"),
+        (0 until (options?.length() ?: 0)).map { index ->
+            val option=requireNotNull(options).getJSONObject(index)
+            LucidApprovalOption(option.optString("id"),option.getString("name"),option.optString("kind"))
+        },row.getString("cancelLabel"))
 }

@@ -60,3 +60,43 @@ private fun moveFinishedReplyAfterProgress(history:MutableList<JSONObject>) {
     replyIndices.forEach {history.removeAt(it)}
     history.addAll(replies)
 }
+
+
+/** Track the latest nonblank work update in the current turn, including on replay. */
+internal fun lucidActivityUpdate(current:String?,row:JSONObject):String? = when(row.optString("type")) {
+    "user","done" -> null
+    "progress" -> listOf("title","status").mapNotNull {key ->
+        lucidSafeDisplay(row.optString(key),240).replace(Regex("\\s+")," ").trim().takeIf(String::isNotEmpty)
+    }.joinToString(" · ").ifBlank {current}
+    else -> current
+}
+
+/** Display-only groups. Wire history, replay, and voice forwarding keep their original events. */
+internal sealed interface LucidTranscriptItem {
+    data class Event(val row:JSONObject):LucidTranscriptItem
+    data class Progress(val firstSeq:Long,val lines:List<String>):LucidTranscriptItem
+}
+
+internal fun lucidTranscriptItems(history:List<JSONObject>):List<LucidTranscriptItem> = buildList {
+    var firstSeq=0L
+    val progress=mutableListOf<String>()
+    fun flushProgress() {
+        if(progress.isEmpty()) return
+        add(LucidTranscriptItem.Progress(firstSeq,progress.toList()))
+        progress.clear()
+    }
+    history.forEach { row ->
+        if(row.optString("type")=="progress") {
+            val line=lucidSafeDisplay(listOf(row.optString("title"),row.optString("status"))
+                .filter(String::isNotBlank).joinToString(" · "))
+            if(line.isNotBlank()) {
+                if(progress.isEmpty()) firstSeq=row.optLong("seq")
+                progress.add(line)
+            }
+        } else {
+            flushProgress()
+            add(LucidTranscriptItem.Event(row))
+        }
+    }
+    flushProgress()
+}
