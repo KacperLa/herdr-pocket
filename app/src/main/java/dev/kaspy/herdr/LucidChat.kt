@@ -61,12 +61,11 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
     var reviewedPermissionId by remember {mutableStateOf<String?>(null)}
     val list=rememberLazyListState()
     val canJumpToBottom by remember {derivedStateOf {list.canScrollForward}}
-    // followLatest reads transcript, which reads session.history; assign the session after the declaration.
-    lateinit var session:LucidChatSession
-    val transcript by remember {derivedStateOf {lucidTranscriptItems(session.history)}}
-    val activity by remember {derivedStateOf {lucidActivity(session.history)}}
+    val history=remember {mutableStateListOf<JSONObject>()}
+    val transcript by remember {derivedStateOf {lucidTranscriptItems(history)}}
+    val activity by remember {derivedStateOf {lucidActivity(history)}}
     fun followLatest() {if(transcript.isNotEmpty()) list.requestScrollToItem(transcript.size)}
-    session=remember(open,paneId,herdrSession) {LucidChatSession(open,paneId,herdrSession,voiceLink,scope,
+    val session=remember {LucidChatSession(history,open,paneId,herdrSession,voiceLink,scope,
         atBottom={!list.isScrollInProgress && !list.canScrollForward},follow=::followLatest)}
 
     DisposableEffect(Unit) {onDispose {session.close()}}
@@ -158,7 +157,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                 }
                 val inCall=voice.phase.showsCallControls
                 voice.audioNotice?.let {Text(it,Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
-                val showStop=session.canCancelTurn && session.busy && session.activeTurnSeq>0 && !overlay
+                val showStop=session.busy && session.activeTurnSeq>0 && !overlay
                 val showCall=!showStop && body.isBlank() && (voice.canStartFromDock || inCall)
                 if(session.awaitingStop) Text("Stopping…",Modifier.semantics {liveRegion=LiveRegionMode.Polite})
                 if(inCall && !showCall && !overlay) LiveVoiceDockControl(voice,inputEnabled=true)

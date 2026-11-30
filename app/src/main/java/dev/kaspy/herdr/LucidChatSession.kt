@@ -25,6 +25,7 @@ private data class LucidPendingRequest(val kind:LucidPendingKind,val permissionI
 
 /** Wire and turn state for the Lucid chat screen; UI reads it as Compose snapshot state. */
 internal class LucidChatSession(
+    val history:MutableList<JSONObject>,
     private val open:()->LucidTunnel,
     private val paneId:String,
     private val herdrSession:String?,
@@ -33,15 +34,12 @@ internal class LucidChatSession(
     private val atBottom:()->Boolean,
     private val follow:()->Unit,
 ) {
-    val history=mutableStateListOf<JSONObject>()
     val permissions=mutableStateListOf<JSONObject>()
     var instance by mutableStateOf("")
         private set
     var ready by mutableStateOf(false)
         private set
     var busy by mutableStateOf(false)
-        private set
-    var canCancelTurn by mutableStateOf(false)
         private set
     var activeTurnSeq by mutableLongStateOf(0L)
         private set
@@ -118,7 +116,6 @@ internal class LucidChatSession(
                                     instance=row.optString("instance")
                                     after=row.optLong("after")
                                     busy=row.optBoolean("busy")
-                                    canCancelTurn=row.optBoolean("canCancelTurn")
                                     activeTurnSeq=row.optLong("activeTurnSeq",0)
                                     permissions.clear()
                                     if(row.optBoolean("truncated")) notice="Earlier messages expired."
@@ -251,7 +248,7 @@ internal class LucidChatSession(
     }
 
     fun requestStop() {
-        if(!canCancelTurn || !busy || activeTurnSeq<=0 || awaitingStop) return
+        if(!busy || activeTurnSeq<=0 || awaitingStop) return
         val id=UUID.randomUUID().toString()
         if(send("cancelTurn",id,JSONObject().put("turnSeq",activeTurnSeq))) {
             notice=null

@@ -63,12 +63,13 @@ private val agentFaces=intArrayOf(
                     drawPath(facePath,color(palette.tint))
                 }
             }
-            if(badge!=null && badgePath!=null) {
+            badge?.let { badge ->
+                val path=badgePath ?: return@let
                 val corner=Offset(geometry.BADGE_CENTER,geometry.BADGE_CENTER)
                 drawCircle(color(geometry.BADGE_EDGE),geometry.BADGE_EDGE_RADIUS,corner)
                 drawCircle(color(badge.color),geometry.BADGE_FACE_RADIUS,corner)
                 translate(corner.x,corner.y) {
-                    drawPath(badgePath,color(geometry.BADGE_INK),
+                    drawPath(path,color(geometry.BADGE_INK),
                         style=Stroke(width=badge.glyph.stroke,cap=StrokeCap.Round,join=StrokeJoin.Round))
                 }
             }
