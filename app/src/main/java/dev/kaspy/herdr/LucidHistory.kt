@@ -3,6 +3,7 @@ package dev.kaspy.herdr
 import org.json.JSONObject
 
 private const val MAX_REPLY_ROW=48000
+private val lucidWhitespace=Regex("\\s+")
 
 /** Combine chunks within the same user turn, without consuming tool, approval, or image rows. */
 internal fun appendLucidHistory(history:MutableList<JSONObject>,row:JSONObject) {
@@ -62,14 +63,38 @@ private fun moveFinishedReplyAfterProgress(history:MutableList<JSONObject>) {
 }
 
 
-/** Track the latest nonblank work update in the current turn, including on replay. */
-internal fun lucidActivityUpdate(current:String?,row:JSONObject):String? = when(row.optString("type")) {
-    "user","done" -> null
-    "progress" -> listOf("title","status").mapNotNull {key ->
-        lucidSafeDisplay(row.optString(key),240).replace(Regex("\\s+")," ").trim().takeIf(String::isNotEmpty)
-    }.joinToString(" · ").ifBlank {current}
-    else -> current
+/** One display line for a progress event. */
+internal fun lucidProgressLine(row:JSONObject,max:Int=16_000):String =
+    lucidSafeDisplay(listOf(row.optString("title"),row.optString("status"))
+        .filter(String::isNotBlank).joinToString(" · "),max)
+        .replace(lucidWhitespace," ").trim()
+
+/** Newest nonblank progress line of the current turn, or null at a turn boundary. */
+internal fun lucidActivity(history:List<JSONObject>):String? {
+    for(row in history.asReversed()) when(row.optString("type")) {
+        "user","done" -> return null
+        "progress" -> lucidProgressLine(row,240).takeIf(String::isNotEmpty)?.let {return it}
+    }
+    return null
 }
+
+/** Pending approvals in arrival order; a re-delivered ID updates in place. */
+internal fun addLucidPermission(pending:MutableList<JSONObject>,row:JSONObject) {
+    val id=row.optString("permissionId")
+    val index=pending.indexOfFirst {it.optString("permissionId")==id}
+    if(index<0) pending.add(row) else pending[index]=row
+}
+
+internal fun removeLucidPermission(pending:MutableList<JSONObject>,id:String):Boolean {
+    val index=pending.indexOfFirst {it.optString("permissionId")==id}
+    if(index<0) return false
+    pending.removeAt(index)
+    return true
+}
+
+/** The pending approval with this ID, or null. */
+internal fun lucidPermission(pending:List<JSONObject>,id:String):JSONObject? =
+    pending.firstOrNull {it.optString("permissionId")==id}
 
 /** Display-only groups. Wire history, replay, and voice forwarding keep their original events. */
 internal sealed interface LucidTranscriptItem {
@@ -87,9 +112,8 @@ internal fun lucidTranscriptItems(history:List<JSONObject>):List<LucidTranscript
     }
     history.forEach { row ->
         if(row.optString("type")=="progress") {
-            val line=lucidSafeDisplay(listOf(row.optString("title"),row.optString("status"))
-                .filter(String::isNotBlank).joinToString(" · "))
-            if(line.isNotBlank()) {
+            val line=lucidProgressLine(row)
+            if(line.isNotEmpty()) {
                 if(progress.isEmpty()) firstSeq=row.optLong("seq")
                 progress.add(line)
             }

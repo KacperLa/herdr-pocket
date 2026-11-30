@@ -30,13 +30,13 @@ class LucidHistoryTest {
 
     @Test fun activeProgressUpdatesAndResetsAtTurnBoundaries() {
         val progress=frame(2,"progress").put("title","Checking\n files").put("status","running")
-        val activity=lucidActivityUpdate(null,progress)
-        assertEquals("Checking files · running",activity)
-        assertEquals(activity,lucidActivityUpdate(activity,frame(3,"progress")))
-        assertEquals(activity,lucidActivityUpdate(activity,frame(4,"text","Partial output")))
-        assertNull(lucidActivityUpdate(activity,frame(5,"done")))
-        assertNull(lucidActivityUpdate(activity,frame(6,"user")))
-        assertEquals("Reading",lucidActivityUpdate(null,frame(7,"progress").put("title","Reading")))
+        val history=listOf(frame(1,"user"),progress)
+        assertEquals("Checking files · running",lucidActivity(history))
+        assertEquals("Checking files · running",lucidActivity(history+listOf(frame(3,"text","Partial output"))))
+        assertEquals("Checking files · running",lucidActivity(history+listOf(frame(3,"progress"))))
+        assertNull(lucidActivity(history+listOf(frame(3,"done"))))
+        assertNull(lucidActivity(history+listOf(frame(3,"user"))))
+        assertEquals("Reading",lucidActivity(history+listOf(frame(3,"user"),frame(4,"progress").put("title","Reading"))))
     }
 
     @Test fun longRepliesDontDropTextOrAddAnAgentLabel() {
@@ -74,5 +74,27 @@ class LucidHistoryTest {
         assertEquals(listOf("First")+separators,transcript.filterIsInstance<LucidTranscriptItem.Progress>()
             .map {it.lines.single()})
         assertEquals(history.size,transcript.size)
+    }
+
+    @Test fun pendingApprovalsKeepArrivalOrderIndependentlyOfTheirIds() {
+        val pending=mutableListOf<JSONObject>()
+        val first=JSONObject().put("permissionId","perm_99").put("title","First")
+        val second=JSONObject().put("permissionId","perm_10").put("title","Second")
+        addLucidPermission(pending,first)
+        addLucidPermission(pending,second)
+        assertEquals(listOf("perm_99","perm_10"),pending.map {it.optString("permissionId")})
+
+        val updated=JSONObject().put("permissionId","perm_99").put("title","Updated")
+        addLucidPermission(pending,updated)
+        assertEquals(2,pending.size)
+        assertSame(updated,pending.first())
+        assertEquals("Updated",pending.first().optString("title"))
+
+        assertTrue(removeLucidPermission(pending,"perm_99"))
+        assertEquals("perm_10",pending.firstOrNull()?.optString("permissionId"))
+
+        assertFalse(removeLucidPermission(pending,"perm_404"))
+        assertSame(second,lucidPermission(pending,"perm_10"))
+        assertNull(lucidPermission(pending,"perm_99"))
     }
 }
