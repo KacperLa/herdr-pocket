@@ -388,11 +388,16 @@ internal class PocketLiveVoice(
                 say(active,id,"Pocket could not verify a completed Lucid reply. Check Lucid chat before trying again.")
                 return
             }
+            val reply=completion.text
+            if(reply==null) {
+                reportTermination(active,id,afterToolRejection=true)
+                return
+            }
             diagnostics.event(LiveDiagnostics.Event.LUCID_REPLY_VERIFIED)
-            readBack(active,id,completion.text) {lucid.isCurrent(completion)}
+            readBack(active,id,reply) {lucid.isCurrent(completion)}
         } catch(stopped:LucidVoiceLink.TurnStopped) {
             sharingProgress.set(false)
-            reportCancellation(active,id)
+            reportTermination(active,id,afterToolRejection=false)
         } catch(timeout:kotlinx.coroutines.TimeoutCancellationException) {
             diagnostics.event(LiveDiagnostics.Event.LUCID_TIMEOUT)
             say(active,id,if(mayHaveSent) "Lucid did not confirm the result. Check the chat before retrying."
@@ -406,16 +411,23 @@ internal class PocketLiveVoice(
         } finally {sharingProgress.set(false)}
     }
 
-    private suspend fun reportCancellation(active:Lease,id:String) {
+    private suspend fun reportTermination(active:Lease,id:String,afterToolRejection:Boolean) {
         ensure(active)
         val engine=active.engine ?: return
-        diagnostics.event(LiveDiagnostics.Event.LUCID_TASK_CANCELLED)
-        val delivery=withContext(Dispatchers.IO) {engine.appendCancellation(id)}
+        diagnostics.event(if(afterToolRejection) LiveDiagnostics.Event.LUCID_ENDED_AFTER_TOOL_REJECTION
+            else LiveDiagnostics.Event.LUCID_TASK_CANCELLED)
+        val delivery=withContext(Dispatchers.IO) {
+            if(afterToolRejection) engine.appendEndedAfterToolRejection(id) else engine.appendCancellation(id)
+        }
         if(lease!==active) return
-        diagnostics.event(if(delivery==LiveReadback.Delivery.ACCEPTED)
-            LiveDiagnostics.Event.CANCELLATION_SHARED else LiveDiagnostics.Event.CANCELLATION_NOT_CONFIRMED)
-        if(delivery!=LiveReadback.Delivery.ACCEPTED)
-            notice="Lucid stopped the task, but Live Voice didn’t confirm the update."
+        val accepted=delivery==LiveReadback.Delivery.ACCEPTED
+        diagnostics.event(when {
+            afterToolRejection && accepted -> LiveDiagnostics.Event.TOOL_REJECTION_OUTCOME_SHARED
+            afterToolRejection -> LiveDiagnostics.Event.TOOL_REJECTION_OUTCOME_NOT_CONFIRMED
+            accepted -> LiveDiagnostics.Event.CANCELLATION_SHARED
+            else -> LiveDiagnostics.Event.CANCELLATION_NOT_CONFIRMED
+        })
+        if(!accepted) notice="Lucid stopped the task, but Live Voice didn’t confirm the update."
     }
 
     private suspend fun readBack(active:Lease,id:String,text:String,stillAgent:suspend ()->Boolean) {

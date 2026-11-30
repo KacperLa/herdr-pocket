@@ -22,10 +22,14 @@ internal class LucidVoiceLink(
         var seq=0L
         val reply=StringBuilder()
         val confirmed=CompletableDeferred<Boolean>()
-        val done=CompletableDeferred<String?>()
+        val pendingRejections=mutableMapOf<String,Set<String>>()
+        var toolRejected=false
+        val done=CompletableDeferred<Completion?>()
     }
 
-    data class Completion(val text:String,val epoch:Long)
+    // A null text on a verified completion means a terminal turn after a rejected tool,
+    // not an unverified turn (which returns no Completion at all).
+    data class Completion(val text:String?,val epoch:Long)
     private var instance:String?=null
     private var sender:((String,String)->Boolean)?=null
     private var turn:Turn?=null
@@ -68,8 +72,7 @@ internal class LucidVoiceLink(
             if(!send(active.id,prompt)) return null
             if(!withTimeout(confirmationTimeoutMs) {active.confirmed.await()}) return null
             // Once confirmed, await the actual turn outcome (even while awaiting permission).
-            val reply=active.done.await() ?: return null
-            return Completion(reply,active.epoch).takeIf(::isCurrent)
+            return active.done.await()?.takeIf(::isCurrent)
         } finally {
             if(turn===active) turn=null
         }
@@ -117,15 +120,38 @@ internal class LucidVoiceLink(
                 }.joinToString("; ")
                 if(text.isNotEmpty()) active.progress(text)
             }
-            "permission" -> if(active?.user==true) active.progress(APPROVAL_PROGRESS)
+            "permission" -> if(active?.user==true) {
+                val id=row.optString("permissionId")
+                val options=row.optJSONArray("options")
+                val rejects=buildSet {
+                    for(i in 0 until (options?.length() ?: 0)) {
+                        val option=options?.optJSONObject(i) ?: continue
+                        if(option.optString("kind") in setOf("reject_once","reject_always"))
+                            option.optString("id").takeIf(String::isNotBlank)?.let(::add)
+                    }
+                }
+                if(id.isNotBlank()) {
+                    active.pendingRejections.remove(id)
+                    if(rejects.isNotEmpty() && active.pendingRejections.size<64)
+                        active.pendingRejections[id]=rejects
+                }
+                active.progress(APPROVAL_PROGRESS)
+            }
+            "permissionResolved" -> if(active?.user==true) {
+                val rejects=active.pendingRejections.remove(row.optString("permissionId"))
+                if(!row.optBoolean("cancelled") && rejects?.contains(row.optString("optionId"))==true)
+                    active.toolRejected=true
+            }
             "done" -> if(active!=null) {
                 val reason=row.optString("reason")
-                if(active.ack && active.user && reason=="cancelled") {
-                    active.done.completeExceptionally(TurnStopped())
-                } else {
-                    if(active.ack && active.user && reason=="end_turn" && active.reply.isNotBlank())
-                        active.done.complete(active.reply.toString())
-                    else invalidate()
+                when {
+                    !active.ack || !active.user -> invalidate()
+                    reason=="cancelled" -> active.done.completeExceptionally(TurnStopped())
+                    reason=="end_turn" && active.reply.isNotBlank() ->
+                        active.done.complete(Completion(active.reply.toString(),active.epoch))
+                    active.toolRejected && reason in setOf("end_turn","agent_error","refusal","max_tokens","max_turn_requests") ->
+                        active.done.complete(Completion(null,active.epoch))
+                    else -> invalidate()
                 }
             }
         }

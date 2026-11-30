@@ -8,6 +8,7 @@ import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -126,12 +127,54 @@ class LucidVoiceLinkTest {
         val result=async(start=CoroutineStart.UNDISPATCHED) {link.submit("Review this") {}}
         link.event(frame("ack","id" to id,"ok" to true))
         link.event(frame("user","id" to id,"text" to "Review this"))
-        link.event(frame("permission","permissionId" to "permission-1"))
-        link.event(frame("permissionResolved","permissionId" to "permission-1","optionId" to "reject"))
+        link.event(rejectablePermission())
+        link.event(frame("permissionResolved","permissionId" to "permission-1","optionId" to "opaque-deny"))
+        yield()
         assertFalse(result.isCompleted)
         link.event(frame("text","text" to "Reviewed without that tool."))
         link.event(frame("done","reason" to "end_turn"))
         assertEquals("Reviewed without that tool.",result.await()?.text)
+    }
+
+    private fun rejectablePermission()=frame("permission","permissionId" to "permission-1")
+        .put("options",org.json.JSONArray().put(JSONObject().put("id","opaque-deny").put("kind","reject_once")))
+
+    @Test fun rejectOnceThenTerminalTurnHasVerifiedOutcomeWithoutReply() = runBlocking {
+        for(reason in listOf("end_turn","refusal","agent_error")) {
+            val link=LucidVoiceLink()
+            var id=""
+            link.bind("instance") {request,_ -> id=request;true}
+            val result=async(start=CoroutineStart.UNDISPATCHED) {link.submit("Review this") {}}
+            link.event(frame("ack","id" to id,"ok" to true))
+            link.event(frame("user","id" to id,"text" to "Review this"))
+            link.event(rejectablePermission())
+            link.event(frame("permissionResolved","permissionId" to "permission-1","optionId" to "opaque-deny"))
+            yield()
+            assertFalse(result.isCompleted)
+            link.event(frame("done","reason" to reason))
+            val completion=checkNotNull(result.await())
+            assertTrue(link.isCurrent(completion))
+            assertNull(completion.text)
+        }
+    }
+
+    @Test fun automaticCleanupAndUnmatchedOptionsCannotBeReportedAsToolRejection() = runBlocking {
+        for(resolution in listOf(
+            frame("permissionResolved","permissionId" to "permission-1","optionId" to "opaque-deny","cancelled" to true),
+            frame("permissionResolved","permissionId" to "unrelated","optionId" to "opaque-deny"),
+            frame("permissionResolved","permissionId" to "permission-1","optionId" to "allow"),
+        )) {
+            val link=LucidVoiceLink()
+            var id=""
+            link.bind("instance") {request,_ -> id=request;true}
+            val result=async(start=CoroutineStart.UNDISPATCHED) {link.submit("Review this") {}}
+            link.event(frame("ack","id" to id,"ok" to true))
+            link.event(frame("user","id" to id,"text" to "Review this"))
+            link.event(rejectablePermission())
+            link.event(resolution)
+            link.event(frame("done","reason" to "end_turn"))
+            assertNull(result.await())
+        }
     }
 
     @Test fun unconfirmedLucidTurnCannotReportCancellation() = runBlocking {

@@ -99,6 +99,14 @@ class LiveVoiceProtocolTest {
         assertEquals("The task was cancelled. No further results will arrive.",wire.getString("content"))
     }
 
+    @Test fun rejectedToolOutcomeUsesTheExistingDelegation() {
+        val wire=JSONObject(LiveVoiceProtocol.endedAfterToolRejection("del_request","pocket-readback-denied"))
+        assertEquals("session.commentary.append",wire.getString("type"))
+        assertEquals("pocket-readback-denied",wire.getString("event_id"))
+        assertEquals("del_request",wire.getString("delegation_id"))
+        assertTrue(wire.getString("content").contains("No further results will arrive."))
+    }
+
     @Test fun customProfilesAcceptSecureUrlAndKeepSecretsOutOfSessionJson() {
         assertEquals("wss://self.example/v1/live/sessions",LiveVoiceProtocol.normalizeEndpoint("https://self.example/v1"))
         assertEquals("wss://proxy.example/custom",LiveVoiceProtocol.normalizeEndpoint("wss://proxy.example/custom"))

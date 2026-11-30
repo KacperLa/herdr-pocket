@@ -319,6 +319,9 @@ internal class LiveVoiceEngine(
     suspend fun appendCancellation(id:String):LiveReadback.Delivery =
         appendAcknowledgedCommentary(null) {eventId -> LiveVoiceProtocol.cancellation(id,eventId)}
 
+    suspend fun appendEndedAfterToolRejection(id:String):LiveReadback.Delivery =
+        appendAcknowledgedCommentary(null) {eventId -> LiveVoiceProtocol.endedAfterToolRejection(id,eventId)}
+
     private suspend fun appendAcknowledgedCommentary(epoch:Long?,build:(String)->String?):LiveReadback.Delivery {
         fun interrupted()=(epoch!=null && epoch!=readbackEpoch()) || !ready.get() || closed.get() || finishing.get()
         if(interrupted()) return LiveReadback.Delivery.INTERRUPTED
