@@ -81,6 +81,21 @@ class LiveTaskComposerTest {
         assertTrue(redirect.disconnected)
     }
 
+    @Test fun taskComposerRecordsActualRequestResponseAndParseOutcome() {
+        val trace=LiveTestTrace().apply {setEnabled(true);protect("mock-secret-key")}
+        val http=FakeChat(200,response("Check the selected build"))
+        assertEquals("Check the selected build",LiveTaskComposer.compose(URL,"mock-model","mock-secret-key",
+            LiveVoiceTranscript.Snapshot(emptyList(),"Check the build"),trace,"del-fixture") {http})
+        val report=trace.text()
+        assertTrue(report.contains("task_llm request"))
+        assertTrue(report.contains("task_llm http_status"))
+        assertTrue(report.contains("task_llm response"))
+        assertTrue(report.contains("Check the selected build"))
+        assertTrue(report.contains("del-fixture"))
+        assertTrue(report.contains("accepted"))
+        assertFalse(report.contains("mock-secret-key"))
+    }
+
     private class FakeChat(private val status:Int,private val reply:String):HttpURLConnection(java.net.URL(URL)) {
         val request=ByteArrayOutputStream()
         var disconnected=false

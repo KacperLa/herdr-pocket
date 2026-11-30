@@ -46,7 +46,7 @@ internal class PocketLiveVoice(
     private val handler=Handler(Looper.getMainLooper())
     private data class Lease(
         val anchor:LucidLiveAnchor,val profile:LiveVoiceProfile,
-        val taskUrl:String,val taskModel:String,
+        val taskUrl:String,val taskModel:String,val trace:LiveTestTrace,
     ) {
         var foreground:LiveVoiceForegroundLeaseGate.Lease?=null
         var routeWatch:Job?=null
@@ -57,7 +57,17 @@ internal class PocketLiveVoice(
         val delegations=LiveDelegationLedger()
     }
     private val diagnostics=LiveDiagnostics()
-    fun diagnosticText()=diagnostics.text()
+    private var testTrace=LiveTestTrace()
+    var detailedDiagnostics by mutableStateOf(false)
+        private set
+    fun setTestTraceCapture(enabled:Boolean) {
+        if(lease!=null) stop()
+        testTrace.setEnabled(false)
+        testTrace=LiveTestTrace().also {it.setEnabled(enabled)}
+        detailedDiagnostics=enabled
+    }
+    fun clearDetailedDiagnostics()=testTrace.clear()
+    fun diagnosticText()=listOf(diagnostics.text(),testTrace.text()).filter {it.isNotEmpty()}.joinToString("\n\n")
 
     init { removeRetiredSettings(prefs) }
 
@@ -197,7 +207,7 @@ internal class PocketLiveVoice(
         ticketAnchor=null
         val taskUrl=taskEndpoint ?: return
         val taskRecord=prefs.getString("live_task_bearer",null)
-        val active=Lease(anchor,mode,taskUrl,taskModel)
+        val active=Lease(anchor,mode,taskUrl,taskModel,testTrace)
         lease=active
         diagnostics.call(mode)
         phase=LiveVoiceUiPhase.CONNECTING
@@ -247,6 +257,8 @@ internal class PocketLiveVoice(
                     return@launch
                 }
                 active.taskKey=draftingKey
+                active.trace.protect(liveKey)
+                active.trace.protect(draftingKey)
                 active.engine=LiveVoiceEngine(relay,liveKey,app,mode,onState={ state ->
                     handler.post {
                         if(lease!==active) return@post
@@ -275,7 +287,7 @@ internal class PocketLiveVoice(
                     handler.post {if(lease===active) diagnostics.event(event)}
                 },onOutputs={ available ->
                     handler.post {if(lease===active && anchor.same(currentAnchor())) outputs=available}
-                },onWarning={ fault ->
+                },trace=active.trace,onWarning={ fault ->
                     handler.post {
                         if(lease===active && anchor.same(currentAnchor())) {
                             diagnostics.voiceFault(fault)
@@ -325,7 +337,7 @@ internal class PocketLiveVoice(
             ensure(active)
             val key=active.taskKey ?: return@launch
             val draft=withContext(Dispatchers.IO) {
-                LiveTaskComposer.compose(active.taskUrl,active.taskModel,key,snapshot)
+                LiveTaskComposer.compose(active.taskUrl,active.taskModel,key,snapshot,trace=active.trace,delegationId=id)
             }
             ensure(active)
             if(draft==null) {

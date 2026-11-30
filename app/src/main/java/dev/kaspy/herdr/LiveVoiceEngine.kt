@@ -32,6 +32,7 @@ internal class LiveVoiceEngine(
     private val onDiagnostic:(LiveDiagnostics.Event)->Unit={},
     private val onOutputs:(LiveVoiceOutputs)->Unit={},
     private val onWarning:(LiveVoiceProtocol.VoiceFault)->Unit={},
+    private val trace:LiveTestTrace?=null,
 ):AutoCloseable {
     private val key=AtomicReference<String?>(bearer)
     private val started=AtomicBoolean()
@@ -66,13 +67,18 @@ internal class LiveVoiceEngine(
         reader.set(worker("pocket-live-socket",::receive))
     }
 
+    private fun sendControl(message:String) {
+        trace?.outbound(message)
+        socket.text(message)
+    }
+
     private fun receive() {
         try {
             val address=LiveVoiceProtocol.endpoint(endpoint) ?: throw Setup("Enter a valid secure Live WebSocket URL.")
             val token=key.getAndSet(null)?.takeIf {LiveVoiceProtocol.validCredential(profile,it)} ?: throw Setup("Check the Live Voice credential in Settings.")
             if(closed.get()) return
             socket.connect(address,token)
-            socket.text(LiveVoiceProtocol.start(profile))
+            sendControl(LiveVoiceProtocol.start(profile))
             var sessionStarted=false
             var lastPlaybackPressure:Long?=null
             val initialDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(20)
@@ -82,6 +88,7 @@ internal class LiveVoiceEngine(
                     onDiagnostic(LiveDiagnostics.Event.LIVE_TRANSPORT_ENDED)
                     throw IOException()
                 }
+                trace?.inbound(message)
                 when(val event=LiveVoiceProtocol.parse(message)) {
                     LiveVoiceProtocol.Event.Started -> {
                         if(sessionStarted) throw IOException()
@@ -203,6 +210,7 @@ internal class LiveVoiceEngine(
                         else {
                             val allowed=micGate.allowsAudio(micSnapshot)
                             if(!playing.get()) onLevel(if(allowed) level(data,pcm) else 0f)
+                            trace?.audio(true,pcm)
                             LiveVoiceProtocol.audio(if(allowed) data else silence,pcm)
                         }
                     }
@@ -313,7 +321,7 @@ internal class LiveVoiceEngine(
         if(!readbackPending.compareAndSet(null,pending)) return LiveReadback.Delivery.UNCONFIRMED
         try {
             if(epoch!=readbackEpoch() || closed.get() || finishing.get()) return LiveReadback.Delivery.INTERRUPTED
-            if(runCatching {socket.text(message)}.isFailure) return LiveReadback.Delivery.UNCONFIRMED
+            if(runCatching {sendControl(message)}.isFailure) return LiveReadback.Delivery.UNCONFIRMED
             return withTimeoutOrNull(5_000) {pending.acknowledgement.await()} ?: LiveReadback.Delivery.UNCONFIRMED
         } finally {readbackPending.compareAndSet(pending,null)}
     }
@@ -329,13 +337,13 @@ internal class LiveVoiceEngine(
         val message=LiveVoiceProtocol.progress(text,eventId) ?: return
         // Log the attempt before the read thread can observe the ack.
         onDiagnostic(LiveDiagnostics.Event.PROGRESS_ATTEMPTED)
-        if(runCatching {socket.text(message)}.isFailure)
+        if(runCatching {sendControl(message)}.isFailure)
             onDiagnostic(LiveDiagnostics.Event.PROGRESS_WRITE_FAILED)
     }
 
     fun commentary(id:String,text:String) {
         if(ready.get() && !closed.get() && !finishing.get()) {
-            socket.text(LiveVoiceProtocol.commentary(id,text,"pocket-"+java.util.UUID.randomUUID()))
+            sendControl(LiveVoiceProtocol.commentary(id,text,"pocket-"+java.util.UUID.randomUUID()))
         } else throw IOException("Voice session is not active")
     }
 
@@ -360,7 +368,7 @@ internal class LiveVoiceEngine(
         stopAudio()
         microphone.get()?.interrupt()
         player.get()?.interrupt()
-        worker("pocket-live-close") {runCatching {socket.text("{\"type\":\"session.close\"}")}}
+        worker("pocket-live-close") {runCatching {sendControl("{\"type\":\"session.close\"}")}}
         worker("pocket-live-close-timeout") {
             Thread.sleep(2000)
             close()

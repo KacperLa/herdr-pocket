@@ -55,10 +55,13 @@ internal object LiveTaskComposer {
     }.getOrNull()
 
     fun compose(url:String,model:String,key:String,snapshot:LiveVoiceTranscript.Snapshot,
+        trace:LiveTestTrace?=null,delegationId:String="",
         connect:(URI)->HttpURLConnection={it.toURL().openConnection() as HttpURLConnection},
     ):String? = runCatching {
         require(endpoint(url)==url && LiveVoiceProtocol.validBearer(key))
-        val data=request(model,snapshot).toByteArray(Charsets.UTF_8)
+        val body=request(model,snapshot)
+        trace?.task(delegationId,"request",body)
+        val data=body.toByteArray(Charsets.UTF_8)
         val connection=connect(URI(url))
         try {
             connection.instanceFollowRedirects=false
@@ -70,19 +73,30 @@ internal object LiveTaskComposer {
             connection.setRequestProperty("Content-Type","application/json")
             connection.setFixedLengthStreamingMode(data.size)
             connection.outputStream.use {it.write(data)}
-            if(connection.responseCode!=200) return null
-            connection.inputStream.use { input ->
+            val status=connection.responseCode
+            trace?.task(delegationId,"http_status",status=status)
+            val stream=if(status==200) connection.inputStream
+                else if(trace?.enabled==true) connection.errorStream else null
+            stream?.use { input ->
                 val received=ByteArrayOutputStream()
                 val buffer=ByteArray(4096)
                 val deadline=System.nanoTime()+12_000_000_000L
                 while(true) {
                     val count=input.read(buffer)
                     if(count<0) break
-                    if(received.size()+count>MAX_RESPONSE || System.nanoTime()>deadline) return null
+                    if(received.size()+count>MAX_RESPONSE || System.nanoTime()>deadline) {
+                        trace?.task(delegationId,"response_limit",status=status)
+                        return null
+                    }
                     received.write(buffer,0,count)
                 }
-                parse(received.toString("UTF-8"))
+                val payload=received.toString("UTF-8")
+                trace?.task(delegationId,"response",payload,status)
+                if(status!=200) return null
+                val task=parse(payload)
+                trace?.task(delegationId,"draft",error=if(task!=null) "accepted" else "missing_or_invalid")
+                task
             }
         } finally {connection.disconnect()}
-    }.getOrNull()
+    }.onFailure {trace?.task(delegationId,"failure",error=it.javaClass.simpleName)}.getOrNull()
 }

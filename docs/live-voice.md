@@ -68,3 +68,11 @@ After a failed call, open **Live Voice preview → View diagnostics →
 Copy diagnostics**. The recent log exists only in memory and contains
 allowlisted event names and counts, not URLs, keys, terminal text, transcripts
 or raw service responses.
+
+
+For test builds, enable **Detailed test diagnostics** before calling. The opt-in
+trace includes received and sent Live event payloads and task-drafting HTTP
+requests, responses, and outcomes, linked by delegation ID. Audio events are
+counted rather than storing or copying raw audio. The trace stays in process
+memory, drops older entries when full, and clears when disabled. The clipboard
+report can contain private transcripts and agent output; review it before sharing.

@@ -3,6 +3,10 @@ package dev.kaspy.herdr
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.PersistableBundle
+import androidx.compose.material3.Switch
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.Alignment
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
@@ -133,6 +137,15 @@ internal fun LiveVoiceServiceSettings(voice:PocketLiveVoice) {
     })
     Text("The call button starts Live Voice immediately. Calls send microphone audio and verified Lucid replies to your configured service and can continue while the screen is locked. Tool approvals stay in Lucid chat.")
     LiveTaskServiceSettings(voice)
+    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        Switch(checked=voice.detailedDiagnostics,onCheckedChange=voice::setTestTraceCapture,
+            enabled=voice.phase==LiveVoiceUiPhase.IDLE,modifier=Modifier.semantics {
+                stateDescription=if(voice.detailedDiagnostics) "Capturing detailed test trace" else "Detailed test trace off"
+            })
+        Text("Detailed test diagnostics")
+    }
+    Text("Off by default. Turn on before a test call. This includes transcripts and task drafts. Turning it off clears the trace.")
+    if(voice.detailedDiagnostics) TextButton(onClick=voice::clearDetailedDiagnostics) {Text("Clear test trace")}
     var diagnosticReport by remember {mutableStateOf<String?>(null)}
     TextButton(onClick={diagnosticReport=voice.diagnosticText()}) {Text("View diagnostics")}
     diagnosticReport?.let { report ->
@@ -140,8 +153,9 @@ internal fun LiveVoiceServiceSettings(voice:PocketLiveVoice) {
         PocketDialog(onDismissRequest={diagnosticReport=null},title={Text("Live Voice diagnostics")},
             text={
                 Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                    Text("Recent events from this app session. No API keys, server URLs, terminal text, or transcripts.")
-                    Text(report.ifEmpty {"No diagnostic events yet. Try a call first."},
+                    Text("Review before sharing. A detailed trace can contain private conversation text. Credentials and audio data are omitted.")
+                    Text(if(report.length>24_000) "Preview: last 24,000 characters. Copy diagnostics includes the full retained report.\n\n"+report.takeLast(24_000)
+                        else report.ifEmpty {"No diagnostic events yet. Try a call first."},
                         modifier=Modifier.heightIn(max=280.dp).verticalScroll(rememberScrollState()),fontFamily=FontFamily.Monospace)
                 }
             },
@@ -274,7 +288,9 @@ private fun copyLiveDiagnostics(context:Context,report:String) {
     if(report.isEmpty()) return
     val copied=runCatching {
         val clipboard=checkNotNull(context.getSystemService(ClipboardManager::class.java))
-        clipboard.setPrimaryClip(ClipData.newPlainText("Pocket Live Voice diagnostics",report))
+        val clip=ClipData.newPlainText("Pocket Live Voice diagnostics",report)
+        clip.description.extras=PersistableBundle().apply {putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE,true)}
+        clipboard.setPrimaryClip(clip)
     }.isSuccess
     if(!copied) Toast.makeText(context,"Could not copy diagnostics.",Toast.LENGTH_SHORT).show()
 }
