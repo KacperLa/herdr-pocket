@@ -42,16 +42,8 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import android.graphics.BitmapFactory
-import java.io.BufferedInputStream
-import java.io.IOException
-import java.util.UUID
 import java.util.Base64
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -60,245 +52,40 @@ private fun JSONObject.events(name:String):List<JSONObject> {
     return (0 until rows.length().coerceAtMost(32)).mapNotNull {rows.optJSONObject(it)}
 }
 
-private enum class LucidPendingKind { PROMPT, DECISION, STOP }
-private data class LucidPendingRequest(val kind:LucidPendingKind,val permissionId:String?=null)
-
 @Composable
 internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:String?,title:String,overlay:Boolean,voice:PocketLiveVoice,voiceLink:LucidVoiceLink,
     avatarScope:AgentAvatarScope?,avatarAddress:String,dictationAutoSend:Boolean,onBack:()->Unit,onDetails:()->Unit,
 ) {
     val scope=rememberCoroutineScope()
-    val history=remember { mutableStateListOf<JSONObject>() }
-    val permissions=remember { mutableStateListOf<JSONObject>() }
     var body by remember {mutableStateOf("")}
-    var instance by remember {mutableStateOf("")}
-    var after by remember {mutableLongStateOf(0)}
-    var busy by remember {mutableStateOf(false)}
-    var canCancelTurn by remember {mutableStateOf(false)}
-    var activeTurnSeq by remember {mutableLongStateOf(0)}
-    val pending=remember {mutableStateMapOf<String,LucidPendingRequest>()}
-    var ready by remember {mutableStateOf(false)}
-    var status by remember {mutableStateOf<String?>(null)}
-    var notice by remember {mutableStateOf<String?>(null)}
     var reviewedPermissionId by remember {mutableStateOf<String?>(null)}
-    var connection by remember {mutableStateOf<Channel<JSONObject>?>(null)}
-    var closeTunnel by remember {mutableStateOf<(() -> Unit)?>(null)}
-    var job by remember {mutableStateOf<kotlinx.coroutines.Job?>(null)}
     val list=rememberLazyListState()
     val canJumpToBottom by remember {derivedStateOf {list.canScrollForward}}
-    val transcript by remember {derivedStateOf {lucidTranscriptItems(history)}}
-    val activity by remember {derivedStateOf {lucidActivity(history)}}
+    // followLatest reads transcript, which reads session.history; assign the session after the declaration.
+    lateinit var session:LucidChatSession
+    val transcript by remember {derivedStateOf {lucidTranscriptItems(session.history)}}
+    val activity by remember {derivedStateOf {lucidActivity(session.history)}}
     fun followLatest() {if(transcript.isNotEmpty()) list.requestScrollToItem(transcript.size)}
-    fun hasPending(kind:LucidPendingKind)=pending.values.any {it.kind==kind}
+    session=remember(open,paneId,herdrSession) {LucidChatSession(open,paneId,herdrSession,voiceLink,scope,
+        atBottom={!list.isScrollInProgress && !list.canScrollForward},follow=::followLatest)}
 
-
-    fun stop() {
-        voiceLink.unbind()
-        closeTunnel?.invoke()
-        closeTunnel=null
-        job?.cancel()
-        job=null
-        connection?.close()
-        connection=null
-        ready=false
-    }
-    DisposableEffect(Unit) {onDispose {stop()}}
+    DisposableEffect(Unit) {onDispose {session.close()}}
     BackHandler(enabled=!overlay,onBack=onBack)
-    fun connect() {
-        if(job!=null) return
-        val queue=Channel<JSONObject>(8)
-        connection=queue
-        status=null
-        notice=null
-        job=scope.launch {
-            var tunnel:LucidTunnel?=null
-            try {
-                // Acquire ownership within this coroutine even if the view is abandoned during SSH setup.
-                withContext(Dispatchers.IO) { tunnel=open() }
-                val live=tunnel ?: throw IOException()
-                closeTunnel={live.close()}
-                coroutineScope {
-                    val hello=JSONObject().put("op","hello").put("version",3)
-                        .put("paneId",paneId).put("herdrSession",herdrSession).put("instance",instance).put("after",after)
-                    val writer=launch(Dispatchers.IO) {
-                        fun write(row:JSONObject){live.output.write((row.toString()+"\n").toByteArray(Charsets.UTF_8));live.output.flush()}
-                        write(hello)
-                        while(true) write(queue.receiveCatching().getOrNull() ?: break)
-                    }
-                    var receivedHello=false
-                    val handshakeTimer=launch {
-                        delay(8000)
-                        if(!receivedHello) live.close()
-                    }
-                    try {
-                        val stream=BufferedInputStream(live.input)
-                        while(true) {
-                            val row=withContext(Dispatchers.IO) {readLucidChatRecord(stream)} ?: break
-                            when(row.optString("type")) {
-                                "hello" -> {
-                                    check(row.optInt("version")==3)
-                                    if(herdrSession!=null) check(row.opt("paneId")==paneId && row.opt("herdrSession")==herdrSession)
-                                    receivedHello=true
-                                    handshakeTimer.cancel()
-                                    if(row.optBoolean("reset")) {
-                                        history.clear()
-                                    }
-                                    instance=row.optString("instance")
-                                    after=row.optLong("after")
-                                    busy=row.optBoolean("busy")
-                                    canCancelTurn=row.optBoolean("canCancelTurn")
-                                    activeTurnSeq=row.optLong("activeTurnSeq",0)
-                                    permissions.clear()
-                                    if(row.optBoolean("truncated")) notice="Earlier messages expired."
-                                }
-                                "pendingPermission" -> {
-                                    check(receivedHello && !ready)
-                                    addLucidPermission(permissions,row)
-                                }
-                                "synced" -> {
-                                    check(row.optLong("seq")==after)
-                                    ready=true
-                                    pending.clear()
-                                    voiceLink.bind(instance) {id,text ->
-                                        if(!ready || busy || permissions.isNotEmpty() || pending.isNotEmpty())
-                                            false
-                                        else queue.trySend(JSONObject().put("op","prompt").put("id",id)
-                                            .put("instance",instance).put("text",text)).isSuccess.also {if(it) pending[id]=LucidPendingRequest(LucidPendingKind.PROMPT)}
-                                    }
-                                }
-                                "ack" -> {
-                                    voiceLink.event(row)
-                                    val id=row.optString("id")
-                                    val kind=pending[id]?.kind
-                                    if(kind==LucidPendingKind.STOP) {
-                                        if(!row.optBoolean("ok")) {
-                                            pending.remove(id)
-                                            if(row.optString("error")!="turn_not_active") notice="Lucid couldn’t request a stop."
-                                        }
-                                    } else if(kind!=null) {
-                                        pending.remove(id)
-                                        if(!row.optBoolean("ok")) notice="Lucid didn’t accept the request. Check the conversation before trying again."
-                                    }
-                                }
-                                "error" -> {
-                                    status=when(row.optString("error")) {
-                                        "protocol_version" -> "Lucid and Pocket chat versions don’t match. Update both to the paired versions."
-                                        "authentication_failed" -> "Lucid rejected this chat connection. Check the selected pane and host version."
-                                        else -> "The host’s Lucid bridge rejected the connection."
-                                    }
-                                    break
-                                }
-                                else -> {
-                                    val seq=row.optLong("seq")
-                                    if(seq!=after+1) throw IOException("Lucid event sequence changed")
-                                    after=seq
-                                    if(ready) voiceLink.event(row)
-                                    when(row.optString("type")) {
-                                        "permission" -> if(ready) addLucidPermission(permissions,row)
-                                        "permissionResolved" -> if(ready) {
-                                            val permissionId=row.optString("permissionId")
-                                            removeLucidPermission(permissions,permissionId)
-                                            if(reviewedPermissionId==permissionId) reviewedPermissionId=null
-                                        }
-                                        "user" -> if(ready) {
-                                            busy=true
-                                            activeTurnSeq=seq
-                                        }
-                                        "done" -> if(ready) {
-                                            busy=false
-                                            activeTurnSeq=0
-                                            pending.keys.filter {pending[it]?.kind==LucidPendingKind.STOP}.forEach {pending.remove(it)}
-                                        }
-                                    }
-                                    val follow=ready && !list.isScrollInProgress && !list.canScrollForward
-                                    val historyRow=if(row.optString("type")=="permission")
-                                        JSONObject().put("type","permission").put("seq",seq)
-                                            .put("permissionId",row.optString("permissionId"))
-                                    else row
-                                    appendLucidHistory(history,historyRow)
-                                    if(history.size>250) history.removeAt(0)
-                                    while(history.count {it.optString("type")=="image"}>8) history.removeAt(history.indexOfFirst {it.optString("type")=="image"})
-                                    if(follow) followLatest()
-                                }
-                            }
-                        }
-                        if(status==null) {
-                            status=if(pending.isNotEmpty())
-                                "Disconnected before confirmation. Reconnect and check the conversation before resending."
-                            else "Disconnected. Reconnect to recover the conversation."
-                        }
-                    } finally {
-                        ready=false
-                        reviewedPermissionId=null
-                        voiceLink.unbind()
-                        handshakeTimer.cancel()
-                        live.close()
-                        writer.cancelAndJoin()
-                    }
-                }
-            } catch(error:Exception) {
-                if(error is kotlinx.coroutines.CancellationException) throw error
-                status=if(pending.isNotEmpty())
-                    "Disconnected before confirmation. Reconnect and check the conversation before resending."
-                else "Couldn’t reach Lucid over SSH. Check that Lucid is running on the host."
-            } finally {
-                voiceLink.unbind()
-                tunnel?.close()
-                closeTunnel=null
-                queue.close()
-                ready=false
-                pending.clear()
-                job=null
-                connection=null
-            }
-        }
-    }
-
-    fun send(op:String,id:String,payload:JSONObject):Boolean =
-        ready && connection?.trySend(payload.put("op",op).put("id",id).put("instance",instance))?.isSuccess==true
-
-    fun submitMessage(text:String):Boolean {
-        if(busy || text.isBlank() || pending.isNotEmpty() || permissions.isNotEmpty()) return false
-        val request=UUID.randomUUID().toString()
-        if(!send("prompt",request,JSONObject().put("text",text))) return false
-        pending[request]=LucidPendingRequest(LucidPendingKind.PROMPT)
-        body=""
-        return true
-    }
-
-    fun requestStop() {
-        if(!canCancelTurn || !busy || activeTurnSeq<=0 || hasPending(LucidPendingKind.STOP)) return
-        val id=UUID.randomUUID().toString()
-        if(send("cancelTurn",id,JSONObject().put("turnSeq",activeTurnSeq))) {
-            notice=null
-            pending[id]=LucidPendingRequest(LucidPendingKind.STOP)
-        } else notice="Couldn’t send the stop request. Try again."
-    }
-
-    val stopRequest=pending.entries.firstOrNull {it.value.kind==LucidPendingKind.STOP}?.key
-    LaunchedEffect(stopRequest) {
-        if(stopRequest!=null) {
-            delay(10_000)
-            if(pending[stopRequest]!=null) {
-                pending.remove(stopRequest)
-                notice="Lucid hasn’t confirmed the turn stopped."
-            }
-        }
-    }
-    LaunchedEffect(Unit) {connect()}
-    LaunchedEffect(ready) {if(ready) followLatest()}
+    LaunchedEffect(Unit) {session.connect()}
+    LaunchedEffect(session.ready) {if(session.ready) followLatest()}
+    val reviewed=reviewedPermissionId?.takeIf {lucidPermission(session.permissions,it)!=null}
     val header=agentSessionHeaderMetrics()
     Box(Modifier.fillMaxSize().then(if(overlay) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier)
         .safeDrawingPadding().imePadding()) {
-        if(!ready) {
+        if(!session.ready) {
             Box(Modifier.fillMaxSize().padding(start=12.dp,end=12.dp,top=header.height,bottom=12.dp),contentAlignment=Alignment.Center) {
                 Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                    if(job!=null || status==null) {
+                    if(session.running || session.status==null) {
                         CircularProgressIndicator()
                         Text("Connecting to Lucid…",Modifier.semantics {liveRegion=LiveRegionMode.Polite})
                     } else {
-                        Text(status.orEmpty(),Modifier.semantics {liveRegion=LiveRegionMode.Polite})
-                        OutlinedButton(onClick=::connect) {Text("Retry connection")}
+                        Text(session.status.orEmpty(),Modifier.semantics {liveRegion=LiveRegionMode.Polite})
+                        OutlinedButton(onClick={session.connect()}) {Text("Retry connection")}
                     }
                 }
             }
@@ -311,7 +98,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                     items(transcript,key={ entry ->
                         when(entry) {
                             is LucidTranscriptItem.Event -> entry.row.optLong("seq")
-                            is LucidTranscriptItem.Progress -> "progress:$instance:${entry.firstSeq}"
+                            is LucidTranscriptItem.Progress -> "progress:${session.instance}:${entry.firstSeq}"
                         }
                     }) { entry ->
                         if(entry is LucidTranscriptItem.Progress) {
@@ -329,9 +116,9 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                                 lucidSafeDisplay(listOf(entry.optString("text"),entry.optString("status"))
                                     .filter(String::isNotBlank).joinToString(" · "))
                             }.filter(String::isNotBlank))
-                            "permission" -> if(lucidPermission(permissions,row.optString("permissionId"))==null) {
+                            "permission" -> if(lucidPermission(session.permissions,row.optString("permissionId"))==null) {
                                 val id=row.optString("permissionId")
-                                val result=history.lastOrNull {it.optString("type")=="permissionResolved" && it.optString("permissionId")==id}
+                                val result=session.history.lastOrNull {it.optString("type")=="permissionResolved" && it.optString("permissionId")==id}
                                 val outcome=when {
                                     result?.optBoolean("cancelled")==true -> "Approval canceled"
                                     result!=null -> "Approval answered"
@@ -349,55 +136,45 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                         }
                     }
                     item(key="conversation-end") {
-                        if(busy && permissions.isEmpty()) LucidActivityRow(avatarScope,avatarAddress,activity)
+                        if(session.busy && session.permissions.isEmpty()) LucidActivityRow(avatarScope,avatarAddress,activity)
                         else Spacer(Modifier.height(1.dp))
                     }
                 }
             },
             composer={
-                notice?.let {Text(it,Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
+                session.notice?.let {Text(it,Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
                 // Arrival order keeps the oldest pending approval first above the compose box.
-                val permission=permissions.firstOrNull()
+                val permission=session.permissions.firstOrNull()
                 if(permission!=null && !overlay) {
                     val id=permission.optString("permissionId")
                     LucidApprovalCard(
                         permission=permission,
-                        count=permissions.size,
-                        expanded=reviewedPermissionId==id,
-                        submitting=hasPending(LucidPendingKind.DECISION),
+                        count=session.permissions.size,
+                        expanded=reviewed==id,
+                        submitting=session.awaitingDecision,
                         onToggle={reviewedPermissionId=if(reviewedPermissionId==id) null else id},
-                        onDecision={optionId ->
-                            if(ready && lucidPermission(permissions,id)!=null && !hasPending(LucidPendingKind.DECISION)) {
-                                val request=UUID.randomUUID().toString()
-                                val payload=JSONObject().put("permissionId",id)
-                                if(optionId==null) payload.put("cancel",true) else payload.put("optionId",optionId)
-                                if(send("permission",request,payload)) {
-                                    notice=null
-                                    pending[request]=LucidPendingRequest(LucidPendingKind.DECISION,permissionId=id)
-                                } else notice="Couldn’t send your approval decision. Try again."
-                            }
-                        },
+                        onDecision={optionId -> session.decide(id,optionId)},
                     )
                 }
                 val inCall=voice.phase.showsCallControls
                 voice.audioNotice?.let {Text(it,Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
-                val showStop=canCancelTurn && busy && activeTurnSeq>0 && !overlay
+                val showStop=session.canCancelTurn && session.busy && session.activeTurnSeq>0 && !overlay
                 val showCall=!showStop && body.isBlank() && (voice.canStartFromDock || inCall)
-                if(hasPending(LucidPendingKind.STOP)) Text("Stopping…",Modifier.semantics {liveRegion=LiveRegionMode.Polite})
+                if(session.awaitingStop) Text("Stopping…",Modifier.semantics {liveRegion=LiveRegionMode.Polite})
                 if(inCall && !showCall && !overlay) LiveVoiceDockControl(voice,inputEnabled=true)
                 val trailing:@Composable ()->Unit = {
-                    if(showStop) LucidStopButton(enabled=!hasPending(LucidPendingKind.STOP),onStop=::requestStop)
+                    if(showStop) LucidStopButton(enabled=!session.awaitingStop,onStop={session.requestStop()})
                     else if(showCall && !overlay) LiveVoiceDockControl(voice,inputEnabled=true)
-                    else LucidSendButton(enabled=body.isNotBlank() && !busy && pending.isEmpty() &&
-                        permissions.isEmpty() && !overlay,onSend={submitMessage(body)})
+                    else LucidSendButton(enabled=body.isNotBlank() && !session.busy && !session.awaitingAck &&
+                        session.permissions.isEmpty() && !overlay,onSend={if(session.submitPrompt(body)) body=""})
                 }
                 if(!inCall && !overlay) TerminalDictationControls(
-                    enabled=true,terminalIdentity={connection.takeIf {ready && !voice.phase.showsCallControls}},
+                    enabled=true,terminalIdentity={session.connectionIdentity.takeIf {session.ready && !voice.phase.showsCallControls}},
                     send={id, transcript, autoSend, allowed, completed ->
                         val draft=lucidDictationDraft(body,transcript)
-                        if(!allowed() || !ready || id!==connection || draft==null) false
+                        if(!allowed() || !session.ready || id!==session.connectionIdentity || draft==null) false
                         else {
-                            if(!autoSend || !submitMessage(draft)) body=draft
+                            if(!autoSend || !session.submitPrompt(draft)) body=draft
                             completed(true)
                             true
                         }
