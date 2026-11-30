@@ -77,7 +77,6 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
     var canCancelTurn by remember {mutableStateOf(false)}
     var activeTurnSeq by remember {mutableLongStateOf(0)}
     val pending=remember {mutableStateMapOf<String,LucidPendingRequest>()}
-    var activity by remember {mutableStateOf<String?>(null)}
     var ready by remember {mutableStateOf(false)}
     var status by remember {mutableStateOf<String?>(null)}
     var notice by remember {mutableStateOf<String?>(null)}
@@ -88,6 +87,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
     val list=rememberLazyListState()
     val canJumpToBottom by remember {derivedStateOf {list.canScrollForward}}
     val transcript by remember {derivedStateOf {lucidTranscriptItems(history)}}
+    val activity by remember {derivedStateOf {lucidActivity(history)}}
     fun followLatest() {if(transcript.isNotEmpty()) list.requestScrollToItem(transcript.size)}
     fun hasPending(kind:LucidPendingKind)=pending.values.any {it.kind==kind}
 
@@ -142,7 +142,6 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                                     handshakeTimer.cancel()
                                     if(row.optBoolean("reset")) {
                                         history.clear()
-                                        activity=null
                                     }
                                     instance=row.optString("instance")
                                     after=row.optLong("after")
@@ -158,7 +157,6 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                                 }
                                 "synced" -> {
                                     check(row.optLong("seq")==after)
-                                    if(!busy) activity=null
                                     ready=true
                                     pending.clear()
                                     voiceLink.bind(instance) {id,text ->
@@ -213,7 +211,6 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                                         }
                                     }
                                     val follow=ready && !list.isScrollInProgress && !list.canScrollForward
-                                    activity=lucidActivityUpdate(activity,row)
                                     val historyRow=if(row.optString("type")=="permission")
                                         JSONObject().put("type","permission").put("seq",seq)
                                             .put("permissionId",row.optString("permissionId"))

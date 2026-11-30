@@ -30,13 +30,13 @@ class LucidHistoryTest {
 
     @Test fun activeProgressUpdatesAndResetsAtTurnBoundaries() {
         val progress=frame(2,"progress").put("title","Checking\n files").put("status","running")
-        val activity=lucidActivityUpdate(null,progress)
-        assertEquals("Checking files · running",activity)
-        assertEquals(activity,lucidActivityUpdate(activity,frame(3,"progress")))
-        assertEquals(activity,lucidActivityUpdate(activity,frame(4,"text","Partial output")))
-        assertNull(lucidActivityUpdate(activity,frame(5,"done")))
-        assertNull(lucidActivityUpdate(activity,frame(6,"user")))
-        assertEquals("Reading",lucidActivityUpdate(null,frame(7,"progress").put("title","Reading")))
+        val history=listOf(frame(1,"user"),progress)
+        assertEquals("Checking files · running",lucidActivity(history))
+        assertEquals("Checking files · running",lucidActivity(history+listOf(frame(3,"text","Partial output"))))
+        assertEquals("Checking files · running",lucidActivity(history+listOf(frame(3,"progress"))))
+        assertNull(lucidActivity(history+listOf(frame(3,"done"))))
+        assertNull(lucidActivity(history+listOf(frame(3,"user"))))
+        assertEquals("Reading",lucidActivity(history+listOf(frame(3,"user"),frame(4,"progress").put("title","Reading"))))
     }
 
     @Test fun longRepliesDontDropTextOrAddAnAgentLabel() {
