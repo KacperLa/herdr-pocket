@@ -36,17 +36,6 @@ class LiveVoiceProtocolTest {
             """{"type":"session.started","session":{"id":"live_fixture","audio":{"format":{"type":"audio/pcmu","rate":8000}}}}"""))
     }
 
-    @Test fun verifiedCancellationNoteIsQuietAndTaggedToTheOldTask() {
-        val id="pocket-cancellation-note-fixture"
-        val note=JSONObject(checkNotNull(LiveVoiceProtocol.cancelledDelegationNote("del_old",id)))
-        assertEquals("session.thinking.append",note.getString("type"))
-        assertEquals("del_old",note.getString("delegation_id"))
-        assertTrue(note.getString("content").contains("verified"))
-        assertNull(LiveVoiceProtocol.cancelledDelegationNote("","pocket-cancellation-note-fixture"))
-        assertEquals(LiveVoiceProtocol.Event.CancellationNoteAck,LiveVoiceProtocol.parse(
-            """{"type":"session.thinking.appended","client_event_id":"$id"}"""))
-    }
-
     @Test fun progressAcknowledgementAndRecoverableFossWarningAreSeparate() {
         val id="pocket-progress-fixture"
         val progress=JSONObject(checkNotNull(LiveVoiceProtocol.progress("The agent is waiting for approval in Lucid chat.",id)))

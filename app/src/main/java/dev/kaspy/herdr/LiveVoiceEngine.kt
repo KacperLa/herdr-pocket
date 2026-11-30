@@ -122,8 +122,6 @@ internal class LiveVoiceEngine(
                     }
                     is LiveVoiceProtocol.Event.ProgressAck ->
                         onDiagnostic(LiveDiagnostics.Event.PROGRESS_ACCEPTED)
-                    LiveVoiceProtocol.Event.CancellationNoteAck ->
-                        onDiagnostic(LiveDiagnostics.Event.CANCELLATION_NOTE_ACCEPTED)
                     is LiveVoiceProtocol.Event.OperationFault -> {
                         if(!event.fault.recoverable(profile,sessionStarted))
                             throw Setup("The Live endpoint reported a voice error.")
@@ -134,10 +132,6 @@ internal class LiveVoiceEngine(
                     is LiveVoiceProtocol.Event.CommandError -> {
                         if(event.clientEventId.startsWith(LiveVoiceProtocol.PROGRESS_EVENT_PREFIX)) {
                             onDiagnostic(LiveDiagnostics.Event.PROGRESS_REJECTED)
-                            continue
-                        }
-                        if(event.clientEventId.startsWith(LiveVoiceProtocol.CANCELLATION_NOTE_PREFIX)) {
-                            onDiagnostic(LiveDiagnostics.Event.CANCELLATION_NOTE_REJECTED)
                             continue
                         }
                         if(!completeReadback(event.clientEventId,LiveReadback.Delivery.REJECTED) &&
@@ -332,14 +326,6 @@ internal class LiveVoiceEngine(
         onDiagnostic(LiveDiagnostics.Event.PROGRESS_ATTEMPTED)
         if(runCatching {socket.text(message)}.isFailure)
             onDiagnostic(LiveDiagnostics.Event.PROGRESS_WRITE_FAILED)
-    }
-
-    fun noteCancelledDelegation(id:String) {
-        if(profile!=LiveVoiceProfile.FOSS_LIVE || !ready.get() || closed.get() || finishing.get()) return
-        val eventId=LiveVoiceProtocol.CANCELLATION_NOTE_PREFIX+java.util.UUID.randomUUID()
-        val message=LiveVoiceProtocol.cancelledDelegationNote(id,eventId) ?: return
-        if(runCatching {socket.text(message)}.isFailure)
-            onDiagnostic(LiveDiagnostics.Event.CANCELLATION_NOTE_WRITE_FAILED)
     }
 
     fun commentary(id:String,text:String) {

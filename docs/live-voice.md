@@ -24,10 +24,10 @@ Live calls are available only in Lucid chat. Voice requests go to the same
 conversation, and Pocket reads back only the verified reply to that request.
 FOSS-Live can speak progress for tasks started in the call, including when
 Lucid is waiting for approval. Tool approvals remain manual in Lucid chat.
-To stop a task started in the call, say “Stop the current task.” To replace it,
-say “Change the current task to …” and give the full corrected request. Pocket
-sends the replacement only after Lucid confirms the original stopped; stopping
-does not undo any work already done.
+To stop a task, use **Stop agent** in the Lucid chat composer. Pocket does not
+interpret speech or delegated text as a stop or replace command. If you need to
+change a running task, stop it in chat, then send the corrected request after
+Lucid confirms it stopped. Stopping does not undo work already done.
 
 During a call, tap the speaker icon to choose from Android's available call
 outputs. A check marks the current output. The phone earpiece uses the device's

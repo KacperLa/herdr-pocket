@@ -34,23 +34,3 @@ internal class LiveVoiceCallerInput {
         return true
     }
 }
-
-/** Match deliberate controls, not a task that merely mentions stopping, or a permission answer. */
-internal sealed interface LiveTaskControl {
-    data object Stop:LiveTaskControl
-    data class Correct(val prompt:String):LiveTaskControl
-
-    companion object {
-        private const val CURRENT = "(?:(?:the |this |that |my )?(?:current |active |running |previous |voice )?(?:task|request|turn|work)|it|that|this)"
-        private val stop=Regex("""(?i)^(?:please,? )?(?:(?:stop|cancel|abort)(?: $CURRENT)?|stop (?:doing|working on) (?:it|that|this))(?: please)?[.!?]?$""")
-        private val correction=Regex("""(?i)^(?:please,? )?(?:(?:change|correct|revise|update|replace) $CURRENT (?:to|with)|(?:stop|cancel) $CURRENT and instead) (.+)$""")
-        private val instead=Regex("""(?i)^actually[, ]+(.+?)[, ]+instead[.!?]?$""")
-
-        fun parse(draft:String):LiveTaskControl? {
-            if(stop.matches(draft)) return Stop
-            val prompt=(correction.matchEntire(draft) ?: instead.matchEntire(draft))
-                ?.groupValues?.get(1)?.trim() ?: return null
-            return Correct(prompt)
-        }
-    }
-}

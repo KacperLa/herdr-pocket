@@ -70,44 +70,26 @@ class LucidVoiceLinkTest {
         assertEquals("Finished reviewing.",result.await()?.text)
     }
 
-    @Test fun correctionRequiresBothMatchedStopAckAndCancelledEvent() = runBlocking {
-        val clock=TurnClock()
+    @Test fun onlyLucidCancelledEventStopsReadbackEvenWhenApprovalIsPending() = runBlocking {
         val link=LucidVoiceLink()
         var promptId=""
-        var stopId=""
-        var stopSeq=0L
-        link.bind("instance",stop={id,seq -> stopId=id;stopSeq=seq;true}) {id,_ -> promptId=id;true}
-        assertEquals(LucidVoiceLink.StopOutcome.NO_ACTIVE_TURN,link.stopVoiceTurn())
-        val original=async(clock,start=CoroutineStart.UNDISPATCHED) {
+        val progress=mutableListOf<String>()
+        link.bind("instance") {id,_ -> promptId=id;true}
+        val original=async(start=CoroutineStart.UNDISPATCHED) {
             try {
-                link.submit("Original") {}
+                link.submit("Original",progress::add)
                 false
             } catch(_:LucidVoiceLink.TurnStopped) { true }
         }
         link.event(frame("ack","id" to promptId,"ok" to true))
         link.event(frame("user","id" to promptId,"text" to "Original","seq" to 12L))
-        val stop=async(clock,start=CoroutineStart.UNDISPATCHED) {link.stopVoiceTurn()}
-        assertEquals(12L,stopSeq)
-        link.event(frame("ack","id" to "wrong-id","ok" to true))
+        link.event(frame("permission"))
+        link.event(frame("text","text" to "Unfinished reply"))
+        link.event(frame("ack","id" to "button-stop-id","ok" to true))
+        assertEquals(listOf(LucidVoiceLink.APPROVAL_PROGRESS),progress)
+        assertFalse(original.isCompleted)
         link.event(frame("done","reason" to "cancelled"))
         assertTrue(original.await())
-        assertFalse(stop.isCompleted)
-        link.event(frame("ack","id" to stopId,"ok" to true))
-        assertEquals(LucidVoiceLink.StopOutcome.STOPPED,stop.await())
-        val replacement=async(clock,start=CoroutineStart.UNDISPATCHED) {link.submit("Replacement") {}}
-        link.event(frame("ack","id" to promptId,"ok" to true))
-        link.event(frame("user","id" to promptId,"text" to "Replacement","seq" to 14L))
-        link.event(frame("text","text" to "Fresh reply"))
-        link.event(frame("done","reason" to "end_turn"))
-        assertEquals("Fresh reply",replacement.await()?.text)
-    }
-
-    @Test fun controlsRejectUnrelatedCommandsAndApprovals() {
-        assertEquals(LiveTaskControl.Stop,LiveTaskControl.parse("Stop the current task."))
-        assertEquals(LiveTaskControl.Correct("check staging"),LiveTaskControl.parse("Actually, check staging instead."))
-        assertNull(LiveTaskControl.parse("Cancel the subscription"))
-        assertNull(LiveTaskControl.parse("Yes, approve"))
-        assertNull(LiveTaskControl.parse("Don't stop the task"))
     }
 
     @OptIn(InternalCoroutinesApi::class)

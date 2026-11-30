@@ -128,7 +128,7 @@ internal class LucidChatSession(
                                     check(row.optLong("seq")==after)
                                     ready=true
                                     pending.clear()
-                                    voiceLink.bind(instance,stop=::stopTurn) {id,text ->
+                                    voiceLink.bind(instance) {id,text ->
                                         if(!ready || busy || permissions.isNotEmpty() || pending.isNotEmpty())
                                             false
                                         else queue.trySend(JSONObject().put("op","prompt").put("id",id)
@@ -249,12 +249,8 @@ internal class LucidChatSession(
 
     fun requestStop() {
         if(!busy || activeTurnSeq<=0 || awaitingStop) return
-        if(!stopTurn(UUID.randomUUID().toString(),activeTurnSeq))
-            notice="Couldn’t send the stop request. Try again."
-    }
-
-    private fun stopTurn(id:String,seq:Long):Boolean {
-        if(!busy || seq<=0 || seq!=activeTurnSeq || awaitingStop) return false
+        val id=UUID.randomUUID().toString()
+        val seq=activeTurnSeq
         if(send("cancelTurn",id,JSONObject().put("turnSeq",seq))) {
             notice=null
             pending[id]=LucidPendingRequest(LucidPendingKind.STOP)
@@ -265,8 +261,6 @@ internal class LucidChatSession(
                     notice="Lucid hasn’t confirmed the turn stopped."
                 }
             }
-            return true
-        }
-        return false
+        } else notice="Couldn’t send the stop request. Try again."
     }
 }
