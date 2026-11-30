@@ -312,15 +312,22 @@ internal class LiveVoiceEngine(
 
     fun readbackEpoch():Long=readbackGeneration.get()
 
-    suspend fun appendReadback(id:String,text:String,epoch:Long):LiveReadback.Delivery {
-        if(epoch!=readbackEpoch() || !ready.get() || closed.get() || finishing.get())
-            return LiveReadback.Delivery.INTERRUPTED
+    suspend fun appendReadback(id:String,text:String,epoch:Long):LiveReadback.Delivery =
+        appendAcknowledgedCommentary(epoch) {eventId -> LiveVoiceProtocol.readback(profile,id,text,eventId)}
+
+    // A cancellation is a terminal task update, not playback. Report it even after a barge-in.
+    suspend fun appendCancellation(id:String):LiveReadback.Delivery =
+        appendAcknowledgedCommentary(null) {eventId -> LiveVoiceProtocol.cancellation(id,eventId)}
+
+    private suspend fun appendAcknowledgedCommentary(epoch:Long?,build:(String)->String?):LiveReadback.Delivery {
+        fun interrupted()=(epoch!=null && epoch!=readbackEpoch()) || !ready.get() || closed.get() || finishing.get()
+        if(interrupted()) return LiveReadback.Delivery.INTERRUPTED
         val eventId="pocket-readback-"+java.util.UUID.randomUUID()
-        val message=LiveVoiceProtocol.readback(profile,id,text,eventId) ?: return LiveReadback.Delivery.REJECTED
+        val message=build(eventId) ?: return LiveReadback.Delivery.REJECTED
         val pending=PendingReadback(eventId,CompletableDeferred())
         if(!readbackPending.compareAndSet(null,pending)) return LiveReadback.Delivery.UNCONFIRMED
         try {
-            if(epoch!=readbackEpoch() || closed.get() || finishing.get()) return LiveReadback.Delivery.INTERRUPTED
+            if(interrupted()) return LiveReadback.Delivery.INTERRUPTED
             if(runCatching {sendControl(message)}.isFailure) return LiveReadback.Delivery.UNCONFIRMED
             return withTimeoutOrNull(5_000) {pending.acknowledgement.await()} ?: LiveReadback.Delivery.UNCONFIRMED
         } finally {readbackPending.compareAndSet(pending,null)}

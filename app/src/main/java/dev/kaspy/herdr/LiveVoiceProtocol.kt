@@ -77,6 +77,9 @@ internal object LiveVoiceProtocol {
         return commentaryEvent(id,content,eventId)
     }
 
+    fun cancellation(id:String,eventId:String)=
+        commentary(id,"The task was cancelled. No further results will arrive.",eventId)
+
     fun readback(profile:LiveVoiceProfile,id:String,content:String,eventId:String):String? {
         if(!LiveReadback.validText(content) || profile==LiveVoiceProfile.FOSS_LIVE && !LiveReadback.validFossAppend(content))
             return null

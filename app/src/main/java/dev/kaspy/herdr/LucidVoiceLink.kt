@@ -76,7 +76,7 @@ internal class LucidVoiceLink(
 
     fun event(row:JSONObject) {
         if(!available) return
-        val active=turn
+        val active=turn?.takeUnless {it.done.isCompleted}
         when(row.optString("type")) {
             "ack" -> {
                 val id=row.optString("id")

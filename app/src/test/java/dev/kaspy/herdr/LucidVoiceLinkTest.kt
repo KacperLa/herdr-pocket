@@ -89,7 +89,33 @@ class LucidVoiceLinkTest {
         assertEquals(listOf(LucidVoiceLink.APPROVAL_PROGRESS),progress)
         assertFalse(original.isCompleted)
         link.event(frame("done","reason" to "cancelled"))
+        link.event(frame("progress","title" to "Late progress"))
+        link.event(frame("done","reason" to "cancelled"))
         assertTrue(original.await())
+        assertEquals(listOf(LucidVoiceLink.APPROVAL_PROGRESS),progress)
+    }
+
+    @Test fun rejectingAToolKeepsTheTurnOpenUntilLucidReportsItsOutcome() = runBlocking {
+        val link=LucidVoiceLink()
+        var id=""
+        link.bind("instance") {request,_ -> id=request;true}
+        val result=async(start=CoroutineStart.UNDISPATCHED) {link.submit("Review this") {}}
+        link.event(frame("ack","id" to id,"ok" to true))
+        link.event(frame("user","id" to id,"text" to "Review this"))
+        link.event(frame("permission","permissionId" to "permission-1"))
+        link.event(frame("permissionResolved","permissionId" to "permission-1","optionId" to "reject"))
+        assertFalse(result.isCompleted)
+        link.event(frame("text","text" to "Reviewed without that tool."))
+        link.event(frame("done","reason" to "end_turn"))
+        assertEquals("Reviewed without that tool.",result.await()?.text)
+    }
+
+    @Test fun unconfirmedLucidTurnCannotReportCancellation() = runBlocking {
+        val link=LucidVoiceLink()
+        link.bind("instance") {_,_->true}
+        val result=async(start=CoroutineStart.UNDISPATCHED) {link.submit("Review this") {}}
+        link.event(frame("done","reason" to "cancelled"))
+        assertNull(result.await())
     }
 
     @OptIn(InternalCoroutinesApi::class)

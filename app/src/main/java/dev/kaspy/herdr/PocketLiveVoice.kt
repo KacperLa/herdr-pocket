@@ -392,8 +392,7 @@ internal class PocketLiveVoice(
             readBack(active,id,completion.text) {lucid.isCurrent(completion)}
         } catch(stopped:LucidVoiceLink.TurnStopped) {
             sharingProgress.set(false)
-            ensure(active)
-            say(active,id,"Lucid stopped the voice task.")
+            reportCancellation(active,id)
         } catch(timeout:kotlinx.coroutines.TimeoutCancellationException) {
             diagnostics.event(LiveDiagnostics.Event.LUCID_TIMEOUT)
             say(active,id,if(mayHaveSent) "Lucid did not confirm the result. Check the chat before retrying."
@@ -405,6 +404,18 @@ internal class PocketLiveVoice(
             say(active,id,if(mayHaveSent) "Pocket could not verify the request. Check Lucid chat before sending again."
                 else "Pocket could not verify this Lucid chat. Nothing was sent.")
         } finally {sharingProgress.set(false)}
+    }
+
+    private suspend fun reportCancellation(active:Lease,id:String) {
+        ensure(active)
+        val engine=active.engine ?: return
+        diagnostics.event(LiveDiagnostics.Event.LUCID_TASK_CANCELLED)
+        val delivery=withContext(Dispatchers.IO) {engine.appendCancellation(id)}
+        if(lease!==active) return
+        diagnostics.event(if(delivery==LiveReadback.Delivery.ACCEPTED)
+            LiveDiagnostics.Event.CANCELLATION_SHARED else LiveDiagnostics.Event.CANCELLATION_NOT_CONFIRMED)
+        if(delivery!=LiveReadback.Delivery.ACCEPTED)
+            notice="Lucid stopped the task, but Live Voice didn’t confirm the update."
     }
 
     private suspend fun readBack(active:Lease,id:String,text:String,stillAgent:suspend ()->Boolean) {

@@ -91,6 +91,14 @@ class LiveVoiceProtocolTest {
         assertEquals("Fresh result",reply.getString("content"))
     }
 
+    @Test fun cancellationIsCommentaryForTheOriginalDelegation() {
+        val wire=JSONObject(LiveVoiceProtocol.cancellation("del_original","pocket-readback-cancel"))
+        assertEquals("session.commentary.append",wire.getString("type"))
+        assertEquals("pocket-readback-cancel",wire.getString("event_id"))
+        assertEquals("del_original",wire.getString("delegation_id"))
+        assertEquals("The task was cancelled. No further results will arrive.",wire.getString("content"))
+    }
+
     @Test fun customProfilesAcceptSecureUrlAndKeepSecretsOutOfSessionJson() {
         assertEquals("wss://self.example/v1/live/sessions",LiveVoiceProtocol.normalizeEndpoint("https://self.example/v1"))
         assertEquals("wss://proxy.example/custom",LiveVoiceProtocol.normalizeEndpoint("wss://proxy.example/custom"))
