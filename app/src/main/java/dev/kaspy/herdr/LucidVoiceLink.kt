@@ -19,6 +19,7 @@ internal class LucidVoiceLink(
     private class Turn(val id:String,val prompt:String,val epoch:Long,val progress:(String)->Unit) {
         var ack=false
         var user=false
+        var seq=0L
         val reply=StringBuilder()
         val confirmed=CompletableDeferred<Boolean>()
         val done=CompletableDeferred<String?>()
@@ -74,6 +75,14 @@ internal class LucidVoiceLink(
         }
     }
 
+    /** The local Stop has already queued a cancel for this verified Lucid turn. */
+    fun stopRequested(seq:Long) {
+        val active=turn ?: return
+        if(seq>0 && active.user && active.seq==seq) {
+            active.done.completeExceptionally(TurnStopped())
+        }
+    }
+
     fun event(row:JSONObject) {
         if(!available) return
         val active=turn?.takeUnless {it.done.isCompleted}
@@ -88,6 +97,7 @@ internal class LucidVoiceLink(
                 if(active!=null && active.ack && !active.user &&
                     row.optString("id")==active.id && row.optString("text")==active.prompt) {
                     active.user=true
+                    active.seq=row.optLong("seq")
                     active.confirmed.complete(true)
                 } else invalidate()
             }

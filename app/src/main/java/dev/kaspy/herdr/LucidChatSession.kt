@@ -254,6 +254,7 @@ internal class LucidChatSession(
         if(send("cancelTurn",id,JSONObject().put("turnSeq",seq))) {
             notice=null
             pending[id]=LucidPendingRequest(LucidPendingKind.STOP)
+            voiceLink.stopRequested(seq)
             scope.launch {
                 delay(10_000)
                 if(pending[id]!=null) {
