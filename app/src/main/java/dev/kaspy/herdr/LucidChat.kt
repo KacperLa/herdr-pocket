@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.*
@@ -15,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
@@ -26,6 +28,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -73,7 +76,8 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
     var closeTunnel by remember {mutableStateOf<(() -> Unit)?>(null)}
     var job by remember {mutableStateOf<kotlinx.coroutines.Job?>(null)}
     val list=rememberLazyListState()
-    fun followLatest() {if(history.isNotEmpty()) list.requestScrollToItem(history.size)}
+    val transcript by remember {derivedStateOf {lucidTranscriptItems(history)}}
+    fun followLatest() {if(transcript.isNotEmpty()) list.requestScrollToItem(transcript.size)}
 
 
     fun stop() {
@@ -242,17 +246,23 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
             } else {
             LazyColumn(state=list,modifier=Modifier.weight(1f).fillMaxWidth(),
                 contentPadding=PaddingValues(top=header.fadeHeight+4.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                items(history,key={it.optLong("seq")}) { row ->
+                items(transcript,key={ entry ->
+                    when(entry) {
+                        is LucidTranscriptItem.Event -> entry.row.optLong("seq")
+                        is LucidTranscriptItem.Progress -> "progress:$instance:${entry.firstSeq}"
+                    }
+                }) { entry ->
+                    if(entry is LucidTranscriptItem.Progress) {
+                        LucidProgressGroup(entry.lines)
+                        return@items
+                    }
+                    val row=(entry as LucidTranscriptItem.Event).row
                     when(row.optString("type")) {
                         "user","text" -> LucidTextBubble(
                             outgoing=row.optString("type")=="user",
                             continuation=row.optBoolean("continuesReply"),
                             text=row.optString("text"),
                         )
-                        "progress" -> lucidSafeDisplay(listOf(row.optString("title"),row.optString("status"))
-                            .filter(String::isNotBlank).joinToString(" · ")).takeIf(String::isNotBlank)?.let {
-                                LucidStatusUpdate("Progress",listOf(it))
-                            }
                         "plan" -> LucidStatusUpdate("Plan",row.events("entries").map { entry ->
                             lucidSafeDisplay(listOf(entry.optString("text"),entry.optString("status"))
                                 .filter(String::isNotBlank).joinToString(" · "))
@@ -416,6 +426,39 @@ private fun LucidTextBubble(outgoing:Boolean,continuation:Boolean,text:String) {
                     if(!continuation) stateDescription=if(outgoing) "You" else "Agent"
                 })
             }
+        }
+    }
+}
+
+@Composable
+private fun LucidProgressGroup(lines:List<String>) {
+    var expanded by rememberSaveable {mutableStateOf(false)}
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min=48.dp)
+                .clickable(role=Role.Button,onClickLabel=if(expanded) "Collapse progress" else "Expand progress") {
+                    expanded=!expanded
+                }
+                .semantics {
+                    heading()
+                    stateDescription=if(expanded) "Expanded" else "Collapsed"
+                }.padding(horizontal=10.dp),
+            verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(8.dp),
+        ) {
+            Text("Progress · ${lines.size}",Modifier.weight(1f),
+                style=MaterialTheme.typography.labelMedium,color=PocketInk.copy(alpha=.82f))
+            Canvas(Modifier.size(16.dp)) {
+                val middle=Offset(size.width*.5f,size.height*(if(expanded) .35f else .65f))
+                val edgeY=size.height*(if(expanded) .65f else .35f)
+                val stroke=PocketGlyphStroke.toPx()
+                drawLine(PocketInk,Offset(size.width*.22f,edgeY),middle,stroke,StrokeCap.Round)
+                drawLine(PocketInk,middle,Offset(size.width*.78f,edgeY),stroke,StrokeCap.Round)
+            }
+        }
+        if(expanded) Column(Modifier.fillMaxWidth().padding(start=20.dp,end=10.dp,bottom=8.dp),
+            verticalArrangement=Arrangement.spacedBy(6.dp)) {
+            lines.forEach {Text(it,style=MaterialTheme.typography.bodyMedium,color=PocketInk.copy(alpha=.82f))}
         }
     }
 }

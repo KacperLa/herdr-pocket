@@ -47,4 +47,32 @@ class LucidHistoryTest {
         assertEquals("!",history.last().optString("text"))
         assertTrue(history.last().optBoolean("continuesReply"))
     }
+
+    @Test fun consecutiveProgressUsesOneStableGroupAndKeepsEachLine() {
+        val first=frame(2,"progress").put("title","Reading").put("status","running")
+        val second=frame(4,"progress").put("title","Checking")
+        val existing=listOf(frame(1,"user"),first)
+        val initial=lucidTranscriptItems(existing).last() as LucidTranscriptItem.Progress
+        val updates=lucidTranscriptItems(existing+listOf(frame(3,"progress"),second))
+        assertEquals(2,updates.size)
+        assertEquals(LucidTranscriptItem.Progress(initial.firstSeq,listOf("Reading · running","Checking")),updates.last())
+        assertEquals(2L,initial.firstSeq)
+    }
+
+    @Test fun messagesPlansApprovalsAndTurnEndKeepProgressGroupsSeparate() {
+        val separators=listOf("user","text","plan","permission","permissionResolved","image","done")
+        val history=mutableListOf<JSONObject>()
+        var seq=1
+        history.add(frame(seq++,"progress").put("title","First"))
+        separators.forEach {type ->
+            history.add(frame(seq++,type,"Message"))
+            history.add(frame(seq++,"progress").put("status",type))
+        }
+        val transcript=lucidTranscriptItems(history)
+        assertEquals(separators,transcript.filterIsInstance<LucidTranscriptItem.Event>()
+            .map {it.row.optString("type")})
+        assertEquals(listOf("First")+separators,transcript.filterIsInstance<LucidTranscriptItem.Progress>()
+            .map {it.lines.single()})
+        assertEquals(history.size,transcript.size)
+    }
 }
