@@ -852,7 +852,6 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
     fun cancelPicker() {
         if(ssh.hasIdleTransport()) ssh.disconnect()
-        coldRosterOperation=null
         coldAttach=false
         clearRosterWatchLease()
         if(showSessionPicker) clearAgentSwitcher()
@@ -909,7 +908,6 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     internal var listedBackend by mutableStateOf(AgentBackend.CORE)
         private set
     private var listing=false
-    private var coldRosterOperation:Long?=null
     private var coldAttach=false
     internal val hasRosterConnection get()=rosterReachable(showSessionPicker,status)
     private val listBytes=ByteArrayOutputStream()
@@ -1176,7 +1174,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             terminalVisible=true
             if(!showAgentSwitcher) {
                 openAgentSwitcher()
-                if(!rosterRefresh.active) {
+                if(!rosterRefreshActive) {
                     watchNotice="Could not refresh this agent’s session. Your terminal is unchanged."
                     return
                 }
@@ -1236,8 +1234,8 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         private set
     private var switchOperation by mutableStateOf<Long?>(null)
     val switchBusy get() = switchOperation!=null || showSessionPicker && busy
-    private var rosterRefresh by mutableStateOf(AgentRosterRefresh())
-    val isRefreshingAgents get()=rosterRefresh.active || showSessionPicker && busy && listing
+    private var rosterRefreshActive by mutableStateOf(false)
+    val isRefreshingAgents get()=rosterRefreshActive || showSessionPicker && busy && listing
     val canRefreshAgents get()=canRefreshAgentRoster(
         visible=showAgentSwitcher,connected=canSwitchAgents || showSessionPicker,
         hasAgentTarget=resume!=null || showSessionPicker && listedConfig!=null,
@@ -1362,7 +1360,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun clearAgentSettings() {
-        agentSettingsRequest?.let(ssh::cancelOperation)
+        agentSettingsRequest?.let { sshOperations.take(it); ssh.cancelOperation(it) }
         if(agentSettingsOpen) renamingAgent=null
         agentSettingsRoute=null
         agentSettingsRequest=null
@@ -1387,6 +1385,11 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         }
         agentSettingsWork=work
         agentSettingsRequest=id
+        trackOperation(id) { result -> when(result) {
+            is SshOperationResult.Listed -> acceptAgentSettings(result.event)
+            is SshOperationResult.Failed -> failedAgentSettings()
+            is SshOperationResult.Switched -> Unit
+        } }
         agentSettingsLoading=true
     }
 
@@ -1538,9 +1541,23 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     private fun resolveFilesRoot() {
         val route = filesRoute ?: return
         if (!currentFilesRoute(route)) return
-        filesLookup = ssh.listOnTransport(TuiAgents.listCommand(route.session))
-        filesUi = filesUi?.copy(loading = filesLookup != null, error =
-            if (filesLookup == null) "The connection is busy. Try again." else null)
+        val id = ssh.listOnTransport(TuiAgents.listCommand(route.session))
+        if (id == null) {
+            filesUi = filesUi?.copy(loading = false, error = "The connection is busy. Try again.")
+            return
+        }
+        filesLookup = id
+        trackOperation(id) { result ->
+            when (result) {
+                is SshOperationResult.Listed -> acceptFilesRoot(result.event)
+                is SshOperationResult.Failed -> {
+                    filesLookup = null
+                    filesUi = filesUi?.copy(loading = false, error = "Could not look up this agent’s folder. Try again.")
+                }
+                is SshOperationResult.Switched -> Unit
+            }
+        }
+        filesUi = filesUi?.copy(loading = true, error = null)
     }
 
     private fun acceptFilesRoot(event: SshSession.Event.OperationList) {
@@ -2011,7 +2028,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         pendingFilesDelete=null
         activeUpload?.let {endUpload(it,null)}
         activeDownload?.let {endDownload(it,null)}
-        filesLookup?.let(ssh::cancelOperation)
+        filesLookup?.let { sshOperations.take(it); ssh.cancelOperation(it) }
         filesRequest?.let(ssh::cancelFiles)
         filesRequest = null
         filesLookup = null
@@ -2058,9 +2075,38 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             return false
         }
         switchMessage=""
-        switchOperation=id
-        rosterRefresh=AgentRosterRefresh(id)
+        beginSwitch(id) { result -> finishRosterRefresh(result) }
+        rosterRefreshActive=true
         return true
+    }
+
+    private fun finishRosterRefresh(result:SshOperationResult) {
+        rosterRefreshActive=false
+        when(result) {
+            is SshOperationResult.Listed -> {
+                val event=result.event
+                if(event.exitStatus==0) try {
+                    val backend=resume?.backend ?: AgentBackend.CORE
+                    switchSessions=backend.parse(event.stdout.toString(Charsets.UTF_8))
+                        .filter { it.state=="live" }.distinctBy { it.address }
+                    updateRosterCreation(backend,event.stdout.toString(Charsets.UTF_8))
+                    // Reclassifying a pane after it starts an agent does not change its PTY.
+                    TuiAgents.nameForTerminal(switchSessions,activeCoreAddress)?.let {agentName=it}
+                    switchMessage=agentRosterNotice(switchSessions.size,backend.label,nextRosterNotice,interruptedRosterNotice)
+                    nextRosterNotice=null
+                    interruptedRosterNotice=null
+                    consumeWatchedAgent()
+                } catch(_:Exception) {
+                    pendingWatchTerminal=null
+                    switchMessage="Could not read the session list. Your terminal is unchanged."
+                } else {
+                    pendingWatchTerminal=null
+                    switchMessage=(resume?.backend ?: AgentBackend.CORE).listFailure(event.exitStatus,event.stderr)+" Your terminal is unchanged."
+                }
+            }
+            is SshOperationResult.Failed -> {pendingWatchTerminal=null;switchMessage=result.message}
+            is SshOperationResult.Switched -> Unit
+        }
     }
 
     fun chooseAgent(session:CoreSession) {
@@ -2091,15 +2137,18 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
 
     private fun listColdRoster():Boolean {
         val id=ssh.listOnTransport(listedBackend.listCommand(listedTuiSession)) ?: return false
+        trackOperation(id) { result -> when(result) {
+            is SshOperationResult.Listed -> finishColdRoster(result.event)
+            is SshOperationResult.Failed -> failColdRoster(result.message)
+            is SshOperationResult.Switched -> Unit
+        } }
         busy=true
         listing=true
-        coldRosterOperation=id
         switchMessage=""
         return true
     }
 
     private fun finishColdRoster(event:SshSession.Event.OperationList) {
-        coldRosterOperation=null
         busy=false
         listing=false
         if(event.exitStatus==0) try {
@@ -2115,7 +2164,6 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun failColdRoster(message:String) {
-        coldRosterOperation=null
         busy=false
         listing=false
         if(!startupInFlight && showSessionPicker && ssh.hasIdleTransport()) {
@@ -2151,8 +2199,12 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         coldAttach=true
         switchingNewTerminal=newlyCreated
         switchCandidate=session
-        switchOperation=operation
         switchMessage="Opening ${session.name}…"
+        beginSwitch(operation) { result -> when(result) {
+            is SshOperationResult.Switched -> acceptSwitch()
+            is SshOperationResult.Failed -> switchFailed(operation,result.message)
+            is SshOperationResult.Listed -> Unit
+        } }
     }
 
     private fun clearColdAttach() {
@@ -2170,14 +2222,29 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         switchCandidate=session
         switchingNewTerminal=newlyCreated
         switchMessage="Opening ${session.name}…"
-        switchOperation=ssh.switchPty(target.backend.attachCommand(session.address,target.tuiSession),
+        val operation=ssh.switchPty(target.backend.attachCommand(session.address,target.tuiSession),
             cols,rows,tui=target.backend==AgentBackend.TUI)
-        if(switchOperation==null) {
+        if(operation==null) {
             switchCandidate=null
             switchingNewTerminal=false
             switchMessage=if(newlyCreated) "The shell was created but did not open. Refresh to find it. Your current terminal is unchanged."
                 else "Could not start the switch. Your current terminal is unchanged."
+            return
         }
+        beginSwitch(operation) { result -> when(result) {
+            is SshOperationResult.Switched -> acceptSwitch()
+            is SshOperationResult.Failed -> switchFailed(operation,result.message)
+            is SshOperationResult.Listed -> Unit
+        } }
+    }
+
+    private fun switchFailed(id:Long,message:String) {
+        clearColdAttach()
+        if(switchOperation==id) switchOperation=null
+        switchCandidate=null
+        pendingWatchTerminal=null
+        switchMessage=if(switchingNewTerminal) "The shell was created but could not open. Your current terminal is unchanged." else message
+        switchingNewTerminal=false
     }
 
     internal fun createPlainTerminal(workspace:TuiWorkspaceChoice?=null) {
@@ -2199,24 +2266,33 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                 "Could not send the request. Nothing was created.")
         } else {
             val name="shell-"+java.util.UUID.randomUUID().toString().replace("-","").take(20)
-            coreShellCreate=CoreShellCreate(name)
             switchMessage="Creating a plain shell on the SSH host…"
-            switchOperation=ssh.listOnTransport(CoreSessions.createShellCommand(name))
-            if(switchOperation==null) {
-                coreShellCreate=null
-                switchMessage="Could not send the request. Nothing was created."
-            }
+            beginCoreShell(CoreShellCreate(name),"Could not send the request. Nothing was created.")
         }
+    }
+
+    private fun beginCoreShell(work:CoreShellCreate,notStarted:String) {
+        val command=if(!work.readingRoster) CoreSessions.createShellCommand(work.name) else CoreSessions.listCommand()
+        val id=ssh.listOnTransport(command)
+        if(id==null) {
+            coreShellCreate=null
+            switchMessage=notStarted
+            return
+        }
+        coreShellCreate=work
+        beginSwitch(id) { result -> when(result) {
+            is SshOperationResult.Listed -> didCoreShellWork(result.event,work)
+            is SshOperationResult.Failed -> {coreShellCreate=null;switchMessage="Could not confirm the new shell. Refresh before trying again."}
+            is SshOperationResult.Switched -> Unit
+        } }
     }
 
     private fun didCoreShellWork(event:SshSession.Event.OperationList,work:CoreShellCreate) {
         coreShellCreate=null
         if(rosterCreationRoute()?.backend!=AgentBackend.CORE) return
         if(!work.readingRoster && event.exitStatus==0) {
-            coreShellCreate=work.copy(readingRoster=true)
-            switchOperation=ssh.listOnTransport(CoreSessions.listCommand())
-            if(switchOperation!=null) return
-            coreShellCreate=null
+            beginCoreShell(work.copy(readingRoster=true),"Could not confirm the new shell. Refresh before trying again. Your current terminal is unchanged.")
+            return
         } else if(work.readingRoster && event.exitStatus==0) {
             val roster=runCatching { CoreSessions.parse(event.stdout.toString(Charsets.UTF_8)) }.getOrNull()
             val shell=roster?.let { CoreSessions.createdShell(it,work.name) }
@@ -2261,13 +2337,25 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun beginTuiWork(work:TuiRosterWork,command:String,statusText:String,notSent:String) {
+        val id=ssh.listOnTransport(command)
+        if(id==null) {
+            switchMessage=notSent
+            return
+        }
         tuiWork=work
         switchMessage=statusText
-        switchOperation=ssh.listOnTransport(command)
-        if(switchOperation==null) {
-            tuiWork=null
-            switchMessage=notSent
-        }
+        beginSwitch(id) { result -> when(result) {
+            is SshOperationResult.Listed -> didTuiWork(result.event,work)
+            is SshOperationResult.Failed -> {tuiWork=null;switchMessage=tuiFailure(work)}
+            is SshOperationResult.Switched -> Unit
+        } }
+    }
+
+    private fun tuiFailure(work:TuiRosterWork):String = when(work) {
+        is TuiRosterWork.Rename -> "Could not confirm the rename. Refresh before trying again."
+        is TuiRosterWork.VerifyNewPane -> "The shell was created but did not open. Refresh to find it."
+        is TuiRosterWork.CreateShell -> "Could not confirm the new shell. Check Herdr before trying again."
+        is TuiRosterWork.VerifyRename -> "Could not check the target. No rename was sent."
     }
 
     private fun didTuiWork(event:SshSession.Event.OperationList,work:TuiRosterWork) {
@@ -2319,6 +2407,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             if(coldAttach) {
                 val operation=switchOperation ?: return
                 if(!ssh.cancelOperation(operation)) return
+                sshOperations.take(operation)
                 clearColdAttach()
                 switchMessage=""
                 return
@@ -2341,6 +2430,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         }
         val operation=switchOperation
         if(operation!=null && !ssh.cancelOperation(operation)) return // a result is already being delivered
+        if(operation!=null) sshOperations.take(operation)
         clearAgentSwitcher()
     }
 
@@ -2366,7 +2456,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         switchOperation=null
         switchCandidate=null
         switchSessions=emptyList()
-        rosterRefresh=AgentRosterRefresh()
+        rosterRefreshActive=false
         coreShellCreate=null
         switchingNewTerminal=false
         renamingAgent=null
@@ -2377,8 +2467,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         switchMessage=""
     }
 
-    private fun acceptSwitch(id:Long) {
-        if(switchOperation!=id) return
+    private fun acceptSwitch() {
         val selected=switchCandidate ?: return
         val target=resume ?: return
         if(coldAttach) {
@@ -2479,193 +2568,143 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         }
     }
     private val main=Handler(Looper.getMainLooper())
-    private val pendingOutput=java.util.concurrent.Semaphore(32)
-    val ssh:SshSession = SshSession { token, event ->
-        val dataEvent=event is SshSession.Event.Output || event is SshSession.Event.ErrorOutput
-        if(dataEvent) {
-            while(!pendingOutput.tryAcquire(1,java.util.concurrent.TimeUnit.SECONDS)) {
-                if(!sshCurrent(token)) return@SshSession
-            }
+    private val sshEvents=SshEventPump()
+    private val sshOperations=SshOperationRegistry()
+    val ssh:SshSession = SshSession { token, event -> sshEvents.emit(token, event) }
+    init {
+        viewModelScope.launch {
+            // Batches yield to the Looper so input, drawing and Back stay responsive under load.
+            sshEvents.collect { entry -> if(sshCurrent(entry.token)) handleSshEvent(entry.token,entry.event) }
         }
-        main.post {
-          try {
-            if (!sshCurrent(token)) return@post
-            when(event) {
-                is SshSession.Event.TransportReady -> {
-                    onAuthenticated()
-                    prefetchLucid()
-                    if(!listing || !listColdRoster()) failColdRoster("Could not read sessions on the SSH connection.")
-                }
-                is SshSession.Event.Connected -> {
-                    onAuthenticated()
-                    busy=true
-                    status=if(listing) {
-                        ConnectionStatus.Idle.copy(message=if(startupInFlight) "Reconnecting · looking for your agent…" else "Loading ${listedBackend.label} sessions…")
-                    } else ConnectionStatus.Terminal
-                    if(!listing) {
-                        displayedPty=ssh.terminalIdentity()
-                        if(retainedTerminal) {
-                            // Respect a trip to settings while retry was running. The
-                            // normal settings Back affordance now returns to the live PTY.
-                            if(displayedPty!=null) restoreTerminalAfterReconnect()
-                        } else {
-                            displayedPty?.let { if(!emulatorOutput.bind(it)) replaceEmulator(it) }
-                            if(!startupInFlight) initialTerminalOpening=null
-                            terminalVisible=!startupInFlight
-                        }
-                        activeCoreAddress=resume?.address
-                        authenticatedWatchTerminal=resume?.takeIf {displayedPty!=null && it.backend==AgentBackend.TUI}
-                        attachStarted=true
-                        scheduleRemember(token)
-                    }
-                }
-                is SshSession.Event.Output -> if(listing) {
-                    if(listBytes.size()+event.bytes.size>1024*1024) {
-                        val retry=reconnectTarget
-                        disconnect()
-                        reconnectTarget=retry
-                        reconnectOffered=retry!=null
-                        status=ConnectionStatus.Idle.copy(message="Session list exceeds 1 MiB.")
-                    }
-                    else listBytes.write(event.bytes)
-                } else {renderConnectionOutput(event.bytes);attachOutputSeen=true;scheduleRemember(token)}
-                is SshSession.Event.ErrorOutput -> {
-                    if((listing || resume?.backend==AgentBackend.TUI) && listErrors.size()<8192)
-                        listErrors.write(event.bytes,0,minOf(event.bytes.size,8192-listErrors.size()))
-                    if(!listing) renderConnectionOutput(event.bytes)
-                }
-                is SshSession.Event.OperationList -> if(coldRosterOperation==event.id) {
-                    finishColdRoster(event)
-                } else if(agentSettingsRequest==event.id) {
-                    acceptAgentSettings(event)
-                } else if(filesLookup==event.id) {
-                    acceptFilesRoot(event)
-                } else if(switchOperation==event.id) {
-                    val wasRoster=rosterRefresh.operationId==event.id
-                    rosterRefresh=rosterRefresh.complete(event.id)
-                    switchOperation=null
-                    val work=tuiWork
-                    if(work!=null) {
-                        didTuiWork(event,work)
-                    } else if(coreShellCreate!=null) {
-                        coreShellCreate?.let {didCoreShellWork(event,it)}
-                    } else if(wasRoster && event.exitStatus==0) try {
-                        val backend=resume?.backend ?: AgentBackend.CORE
-                        switchSessions=backend.parse(event.stdout.toString(Charsets.UTF_8))
-                            .filter { it.state=="live" }.distinctBy { it.address }
-                        updateRosterCreation(backend,event.stdout.toString(Charsets.UTF_8))
-                        // Reclassifying a pane after it starts an agent does not change its PTY.
-                        TuiAgents.nameForTerminal(switchSessions,activeCoreAddress)?.let {agentName=it}
-                        switchMessage=agentRosterNotice(switchSessions.size,backend.label,nextRosterNotice,interruptedRosterNotice)
-                        nextRosterNotice=null
-                        interruptedRosterNotice=null
-                        consumeWatchedAgent()
-                    } catch(_:Exception) {
-                        pendingWatchTerminal=null
-                        switchMessage="Could not read the session list. Your terminal is unchanged."
-                    }
-                    else if(wasRoster) {
-                        pendingWatchTerminal=null
-                        switchMessage=(resume?.backend ?: AgentBackend.CORE).listFailure(event.exitStatus,event.stderr)+" Your terminal is unchanged."
-                    }
-                }
-                is SshSession.Event.OperationSwitched -> acceptSwitch(event.id)
-                is SshSession.Event.OperationFailed -> if(coldRosterOperation==event.id) {
-                    failColdRoster(event.message)
-                } else if(agentSettingsRequest==event.id) {
-                    failedAgentSettings()
-                } else if(filesLookup==event.id) {
-                    filesLookup = null
-                    filesUi = filesUi?.copy(loading = false, error = "Could not look up this agent’s folder. Try again.")
-                } else if(switchOperation==event.id) {
-                    clearColdAttach()
-                    rosterRefresh=rosterRefresh.complete(event.id)
-                    switchOperation=null;switchCandidate=null;pendingWatchTerminal=null
-                    switchMessage=when(tuiWork) {
-                        is TuiRosterWork.Rename -> "Could not confirm the rename. Refresh before trying again."
-                        is TuiRosterWork.VerifyNewPane -> "The shell was created but did not open. Refresh to find it."
-                        is TuiRosterWork.CreateShell -> "Could not confirm the new shell. Check Herdr before trying again."
-                        is TuiRosterWork.VerifyRename -> "Could not check the target. No rename was sent."
-                        null -> when {
-                            coreShellCreate!=null -> "Could not confirm the new shell. Refresh before trying again."
-                            switchingNewTerminal -> "The shell was created but could not open. Your current terminal is unchanged."
-                            else -> event.message
-                        }
-                    }
-                    tuiWork=null
-                    coreShellCreate=null
-                    switchingNewTerminal=false
-                }
-                is SshSession.Event.TerminalEnded -> returnToRosterAfterTerminalEnded(event)
-                is SshSession.Event.TransportLost -> {
-                    if(sshNavigation==SshNavigation.LucidChat) closeLucidChat()
-                    else if(lucidRosterRecovery!=null && showAgentSwitcher && sshNavigation==SshNavigation.Session) recoverLucidRoster()
-                    else reattachAfterLoss()
-                }
-                is SshSession.Event.RejectedHostKey -> {
-                    suspendCurrentTerminal()
-                    // Show verification instead of trapping a rejected reconnect on the stale terminal.
-                    retainedTerminal=false
-                    terminalVisible=false
-                    reconnectOffered=false
-                    reconnectTarget=null
-                    val probe=probeContext
-                    finishStartup()
-                    clearPendingSave();probeContext=null
-                    clearRosterWatchLease();clearResume();rememberCandidate=null;listing=false;observedPin=event.actual;busy=false
-                    if(probe==null) passphrase=""
-                    if(probe!=null && probe.generation==generation && probe.endpoint==selectedEndpoint) {
-                        val expected=hostTrust.pin(probe.endpoint)
-                        hostKeyMismatch=expected!=null && expected!=event.actual
-                        offeredTrust=if(hostKeyMismatch && probe.reviewChange)
-                            hostTrust.replacementOffer(probe.endpoint,event.actual,generation)
-                        else hostTrust.offer(probe.endpoint,event.actual,generation)
-                        offeredRequest=probe.resumeRequest
-                        status=ConnectionStatus.Idle.copy(message=when {
-                            expected==null -> "New SSH host. Confirm its fingerprint to continue."
-                            expected==event.actual -> "Offered fingerprint matches the saved pin. No authentication sent."
-                            else -> "HOST KEY MISMATCH. Connection rejected."
-                        })
+    }
+    private fun handleSshEvent(token:Long,event:SshSession.Event) {
+        when(event) {
+            is SshSession.Event.TransportReady -> {
+                onAuthenticated()
+                prefetchLucid()
+                if(!listing || !listColdRoster()) failColdRoster("Could not read sessions on the SSH connection.")
+            }
+            is SshSession.Event.Connected -> {
+                onAuthenticated()
+                busy=true
+                status=if(listing) {
+                    ConnectionStatus.Idle.copy(message=if(startupInFlight) "Reconnecting · looking for your agent…" else "Loading ${listedBackend.label} sessions…")
+                } else ConnectionStatus.Terminal
+                if(!listing) {
+                    displayedPty=ssh.terminalIdentity()
+                    if(retainedTerminal) {
+                        // Respect a trip to settings while retry was running. The
+                        // normal settings Back affordance now returns to the live PTY.
+                        if(displayedPty!=null) restoreTerminalAfterReconnect()
                     } else {
-                        hostKeyMismatch=event.expected!=null && event.expected==storedPin && event.actual!=event.expected
-                        status=ConnectionStatus.Idle.copy(message="HOST KEY MISMATCH. Connection rejected.")
+                        displayedPty?.let { if(!emulatorOutput.bind(it)) replaceEmulator(it) }
+                        if(!startupInFlight) initialTerminalOpening=null
+                        terminalVisible=!startupInFlight
                     }
-                }
-                is SshSession.Event.Closed -> {
-                    if(!listing) suspendCurrentTerminal()
-                    val attachError=if(!listing && resume?.backend==AgentBackend.TUI)
-                        TuiAgents.attachFailure(listErrors.toByteArray()) else null
-                    val closingBackend=listedBackend
-                    reconnectOffered=event.exitStatus!=0
-                    clearPendingSave();clearResume();rememberCandidate=null;busy=false
-                    if(listing) {
-                        listing=false
-                        if(event.exitStatus==0) try {
-                            publishSessionList()
-                        } catch(e:Exception) {finishStartup();cancelPicker();reconnectOffered=true;status=ConnectionStatus.Idle.copy(message="Could not read ${closingBackend.label} agent data. Check the installed version.")}
-                        else {finishStartup();cancelPicker();status=ConnectionStatus.Idle.copy(message=closingBackend.listFailure(event.exitStatus,listErrors.toByteArray()))}
-                    } else if(finishStartup()) {
-                        terminalVisible=false
-                        reconnectOffered=true
-                        status=ConnectionStatus.Idle.copy(message=attachError ?: "Could not reopen the previous agent.")
-                    } else status=ConnectionStatus.Idle.copy(message=attachError ?: if(event.exitStatus==0) "Disconnected · remote session ended."
-                        else "Disconnected · remote exit ${event.exitStatus ?: "unknown"}")
-                }
-                is SshSession.Event.Failed -> {
-                    if(sshNavigation==SshNavigation.LucidChat) {closeLucidChat();return@post}
-                    if(lucidRosterRecovery!=null && showAgentSwitcher && sshNavigation==SshNavigation.Session &&
-                        ssh.transportIdentity()==null) {recoverLucidRoster();return@post}
-                    suspendCurrentTerminal()
-                    reconnectOffered=probeContext==null
-                    val automatic=finishStartup()
-                    clearPendingSave();probeContext=null;clearResume();cancelPicker();rememberCandidate=null;passphrase="";listing=false;busy=false
-                    status=ConnectionStatus.Idle.copy(message=if(automatic) "Automatic reconnect failed. ${event.message}" else event.message)
+                    activeCoreAddress=resume?.address
+                    authenticatedWatchTerminal=resume?.takeIf {displayedPty!=null && it.backend==AgentBackend.TUI}
+                    attachStarted=true
+                    scheduleRemember(token)
                 }
             }
-          } finally {if(dataEvent) pendingOutput.release()}
+            is SshSession.Event.Output -> if(listing) {
+                if(listBytes.size()+event.bytes.size>1024*1024) {
+                    val retry=reconnectTarget
+                    disconnect()
+                    reconnectTarget=retry
+                    reconnectOffered=retry!=null
+                    status=ConnectionStatus.Idle.copy(message="Session list exceeds 1 MiB.")
+                }
+                else listBytes.write(event.bytes)
+            } else {renderConnectionOutput(event.bytes);attachOutputSeen=true;scheduleRemember(token)}
+            is SshSession.Event.ErrorOutput -> {
+                if((listing || resume?.backend==AgentBackend.TUI) && listErrors.size()<8192)
+                    listErrors.write(event.bytes,0,minOf(event.bytes.size,8192-listErrors.size()))
+                if(!listing) renderConnectionOutput(event.bytes)
+            }
+            is SshSession.Event.OperationList -> sshOperations.handle(event.id,SshOperationResult.Listed(event))
+            is SshSession.Event.OperationSwitched -> sshOperations.handle(event.id,SshOperationResult.Switched(event))
+            is SshSession.Event.OperationFailed -> sshOperations.handle(event.id,SshOperationResult.Failed(event.message))
+            is SshSession.Event.TerminalEnded -> returnToRosterAfterTerminalEnded(event)
+            is SshSession.Event.TransportLost -> {
+                if(sshNavigation==SshNavigation.LucidChat) closeLucidChat()
+                else if(lucidRosterRecovery!=null && showAgentSwitcher && sshNavigation==SshNavigation.Session) recoverLucidRoster()
+                else reattachAfterLoss()
+            }
+            is SshSession.Event.RejectedHostKey -> {
+                suspendCurrentTerminal()
+                // Show verification instead of trapping a rejected reconnect on the stale terminal.
+                retainedTerminal=false
+                terminalVisible=false
+                reconnectOffered=false
+                reconnectTarget=null
+                val probe=probeContext
+                finishStartup()
+                clearPendingSave();probeContext=null
+                clearRosterWatchLease();clearResume();rememberCandidate=null;listing=false;observedPin=event.actual;busy=false
+                if(probe==null) passphrase=""
+                if(probe!=null && probe.generation==generation && probe.endpoint==selectedEndpoint) {
+                    val expected=hostTrust.pin(probe.endpoint)
+                    hostKeyMismatch=expected!=null && expected!=event.actual
+                    offeredTrust=if(hostKeyMismatch && probe.reviewChange)
+                        hostTrust.replacementOffer(probe.endpoint,event.actual,generation)
+                    else hostTrust.offer(probe.endpoint,event.actual,generation)
+                    offeredRequest=probe.resumeRequest
+                    status=ConnectionStatus.Idle.copy(message=when {
+                        expected==null -> "New SSH host. Confirm its fingerprint to continue."
+                        expected==event.actual -> "Offered fingerprint matches the saved pin. No authentication sent."
+                        else -> "HOST KEY MISMATCH. Connection rejected."
+                    })
+                } else {
+                    hostKeyMismatch=event.expected!=null && event.expected==storedPin && event.actual!=event.expected
+                    status=ConnectionStatus.Idle.copy(message="HOST KEY MISMATCH. Connection rejected.")
+                }
+            }
+            is SshSession.Event.Closed -> {
+                if(!listing) suspendCurrentTerminal()
+                val attachError=if(!listing && resume?.backend==AgentBackend.TUI)
+                    TuiAgents.attachFailure(listErrors.toByteArray()) else null
+                val closingBackend=listedBackend
+                reconnectOffered=event.exitStatus!=0
+                clearPendingSave();clearResume();rememberCandidate=null;busy=false
+                if(listing) {
+                    listing=false
+                    if(event.exitStatus==0) try {
+                        publishSessionList()
+                    } catch(e:Exception) {finishStartup();cancelPicker();reconnectOffered=true;status=ConnectionStatus.Idle.copy(message="Could not read ${closingBackend.label} agent data. Check the installed version.")}
+                    else {finishStartup();cancelPicker();status=ConnectionStatus.Idle.copy(message=closingBackend.listFailure(event.exitStatus,listErrors.toByteArray()))}
+                } else if(finishStartup()) {
+                    terminalVisible=false
+                    reconnectOffered=true
+                    status=ConnectionStatus.Idle.copy(message=attachError ?: "Could not reopen the previous agent.")
+                } else status=ConnectionStatus.Idle.copy(message=attachError ?: if(event.exitStatus==0) "Disconnected · remote session ended."
+                    else "Disconnected · remote exit ${event.exitStatus ?: "unknown"}")
+            }
+            is SshSession.Event.Failed -> {
+                if(sshNavigation==SshNavigation.LucidChat) {closeLucidChat();return}
+                if(lucidRosterRecovery!=null && showAgentSwitcher && sshNavigation==SshNavigation.Session &&
+                    ssh.transportIdentity()==null) {recoverLucidRoster();return}
+                suspendCurrentTerminal()
+                reconnectOffered=probeContext==null
+                val automatic=finishStartup()
+                clearPendingSave();probeContext=null;clearResume();cancelPicker();rememberCandidate=null;passphrase="";listing=false;busy=false
+                status=ConnectionStatus.Idle.copy(message=if(automatic) "Automatic reconnect failed. ${event.message}" else event.message)
+            }
         }
     }
     private fun sshCurrent(token:Long):Boolean=ssh.isCurrent(token)
+    /** One-shot handler for an operation started on [ssh]. */
+    private fun trackOperation(id:Long,handler:(SshOperationResult)->Unit) {
+        check(sshOperations.register(id,handler)) {"SSH operation $id is already tracked"}
+    }
+    /** Starts a switch-family operation; [switchOperation] gates the UI until its one-shot handler runs. */
+    private fun beginSwitch(id:Long,handler:(SshOperationResult)->Unit) {
+        trackOperation(id) { result ->
+            if(switchOperation==id) switchOperation=null
+            handler(result)
+        }
+        switchOperation=id
+    }
     private val retiredEmulators=mutableSetOf<TerminalEmulator>()
     private val attachedEmulators=mutableSetOf<TerminalEmulator>()
     private var emulatorEpoch=0L
@@ -2755,7 +2794,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         val coldRows=switchSessions.takeIf {keepColdRoster && showSessionPicker && list && !checking}
         val holdRosterTransport=list && !checking && preferredAgent==null && !autoSelect && !keepRetainedTerminal
         if(ssh.hasIdleTransport()) ssh.disconnect()
-        coldRosterOperation=null
+        sshOperations.clear()
         clearRosterWatchLease()
         clearResume()
         showSessionPicker=coldRows!=null || holdRosterTransport
@@ -2913,6 +2952,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         clearRetainedOutput()
         noteManualConnectionAction();finishStartup();reconnectOffered=false;reconnectTarget=null;invalidateOffer()
         generation++;clearPendingSave();clearResume();rememberCandidate=null;ssh.disconnect()
+        sshOperations.clear()
         busy=false;listing=false;cancelPicker();status=ConnectionStatus.Idle
     }
     fun showDemo() {
@@ -2926,7 +2966,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         val payload=Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP)
         emulator.writeInput(("\u001b_Ga=T,f=100,t=d,i=42,c=24,r=5;"+payload+"\u001b\\\r\n\r\nLocal PNG sent through Kitty escape bytes.\r\nPinch text to zoom; rotate or unfold to resize.\r\nThis is not a remote Herdr session.\r\n").toByteArray())
     }
-    override fun onCleared() {liveVoice.stop();prefs.unregisterOnSharedPreferenceChangeListener(notificationPrefListener);clearRosterWatchLease();clearRetainedOutput();finishStartup();clearPendingSave();clearResume();ssh.close();emulator.close();retiredEmulators.forEach { it.close() };retiredEmulators.clear();passphrase=""}
+    override fun onCleared() {sshEvents.shutdown();liveVoice.stop();prefs.unregisterOnSharedPreferenceChangeListener(notificationPrefListener);clearRosterWatchLease();clearRetainedOutput();finishStartup();clearPendingSave();clearResume();ssh.close();emulator.close();retiredEmulators.forEach { it.close() };retiredEmulators.clear();passphrase=""}
 }
 
 class MainActivity : ComponentActivity() {

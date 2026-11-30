@@ -40,7 +40,7 @@ internal object TuiMutations {
     fun renameTarget(location:TuiLocation,target:RenameTarget,label:String,session:String?):String {
         require(canRenameTarget(label,target))
         return when(target) {
-            RenameTarget.TAB -> TuiAgents.resolve("tab rename "+quotedId(location.tabId)+" "+TuiAgents.quote(label),session)
+            RenameTarget.TAB -> TuiAgents.resolve(listOf("tab","rename",checkedId(location.tabId),label),session)
             RenameTarget.AGENT -> renameSelection(location,true,label,session)
             RenameTarget.PANE -> renamePane(location,label,session)
         }
@@ -64,11 +64,11 @@ internal object TuiMutations {
         !label.startsWith('-') && label.none(Char::isISOControl)
 
     fun inspectPane(location:TuiLocation,session:String?) =
-        TuiAgents.resolve("pane get "+quotedId(location.paneId),session)
+        TuiAgents.resolve(listOf("pane","get",checkedId(location.paneId)),session)
 
     fun renamePane(location:TuiLocation,label:String,session:String?):String {
         require(canRename(label))
-        return TuiAgents.resolve("pane rename "+quotedId(location.paneId)+" "+TuiAgents.quote(label),session)
+        return TuiAgents.resolve(listOf("pane","rename",checkedId(location.paneId),label),session)
     }
 
     fun confirmsPane(json:String,location:TuiLocation,expectedLabel:String?=null):Boolean = runCatching {
@@ -80,12 +80,12 @@ internal object TuiMutations {
     fun canRenameSelection(label:String,isAgent:Boolean)=if(isAgent) canStart(label) else canRename(label)
 
     fun inspectRenameTarget(location:TuiLocation,isAgent:Boolean,session:String?):String =
-        if(isAgent) TuiAgents.resolve("agent get "+quotedId(location.paneId),session) else inspectPane(location,session)
+        if(isAgent) TuiAgents.resolve(listOf("agent","get",checkedId(location.paneId)),session) else inspectPane(location,session)
 
     fun renameSelection(location:TuiLocation,isAgent:Boolean,label:String,session:String?):String {
         if(!isAgent) return renamePane(location,label,session)
         require(canRenameSelection(label,true))
-        return TuiAgents.resolve("agent rename "+quotedId(location.paneId)+" "+TuiAgents.quote(label),session)
+        return TuiAgents.resolve(listOf("agent","rename",checkedId(location.paneId),label),session)
     }
 
     fun confirmsRenameTarget(json:String,location:TuiLocation,isAgent:Boolean,expectedLabel:String?=null):Boolean {
@@ -99,7 +99,7 @@ internal object TuiMutations {
 
     fun renameRejection(vararg responses:String):String? {
         val codes=responses.mapNotNull { json ->
-            runCatching { JSONObject(json).optJSONObject("error")?.opt("code") as? String }.getOrNull()
+            runCatching { HerdrEnvelope.error(HerdrEnvelope.parse(json))?.code }.getOrNull()
         }
         return when {
             "agent_name_taken" in codes -> "That agent name is already in use in Herdr."
@@ -113,18 +113,17 @@ internal object TuiMutations {
 
     fun createTab(workspaceId:String,name:String,session:String?):String {
         require(canStart(name))
-        return TuiAgents.resolve("tab create --workspace "+quotedId(workspaceId)+
-            " --label "+TuiAgents.quote(name)+" --no-focus",session)
+        return TuiAgents.resolve(listOf("tab","create","--workspace",checkedId(workspaceId),"--label",name,"--no-focus"),session)
     }
 
     fun createShellWorkspace(session:String?):String =
-        TuiAgents.resolve("workspace create --no-focus",session)
+        TuiAgents.resolve(listOf("workspace","create","--no-focus"),session)
 
     fun createShellTab(workspaceId:String,session:String?):String =
-        TuiAgents.resolve("tab create --workspace "+quotedId(workspaceId)+" --no-focus",session)
+        TuiAgents.resolve(listOf("tab","create","--workspace",checkedId(workspaceId),"--no-focus"),session)
 
     fun workspaceChoices(json:String):List<TuiWorkspaceChoice> = runCatching {
-        val rows=result(json,"session_snapshot")?.optJSONObject("snapshot")?.optJSONArray("workspaces")
+        val rows=HerdrEnvelope.snapshot(HerdrEnvelope.parse(json))?.optJSONArray("workspaces")
             ?: return emptyList()
         require(rows.length()<=4096)
         (0 until rows.length()).mapNotNull { i ->
@@ -149,8 +148,8 @@ internal object TuiMutations {
 
     fun startAgent(name:String,runner:Runner,pane:TuiLocation,session:String?):String {
         require(canStart(name))
-        return TuiAgents.resolve("agent start "+TuiAgents.quote(name)+" --kind "+runner.cli+
-            " --pane "+quotedId(pane.paneId)+" --timeout 18000",session)
+        return TuiAgents.resolve(listOf("agent","start",name,"--kind",runner.cli,"--pane",checkedId(pane.paneId),
+            "--timeout","18000"),session)
     }
 
     fun confirmsStart(json:String,pane:TuiLocation,name:String):Boolean = runCatching {
@@ -158,6 +157,8 @@ internal object TuiMutations {
         TuiLocation.from(agent,pane.terminalId)==pane && agent.opt("name")==name
     }.getOrDefault(false)
 
-    private fun quotedId(id:String)=TuiAgents.quote(TuiLocation.requireSafe(id))
-    private fun result(json:String,type:String) = JSONObject(json).optJSONObject("result")?.takeIf {it.opt("type")==type}
+    private fun checkedId(id:String)=TuiLocation.requireSafe(id)
+    private fun result(json:String,type:String)=runCatching {
+        HerdrEnvelope.result(HerdrEnvelope.parse(json),type)
+    }.getOrNull()
 }

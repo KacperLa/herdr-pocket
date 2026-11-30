@@ -3,19 +3,19 @@ import paramiko
 host = paramiko.Ed25519Key.from_private_key_file('local-host')
 client = paramiko.Ed25519Key.from_private_key_file('local-client', password=os.environ['HERDR_FIXTURE_KEY_PASSPHRASE'])
 pin = 'SHA256:' + base64.b64encode(hashlib.sha256(host.asbytes()).digest()).decode().rstrip('=')
-LIST_SUFFIX = 'exec "$hc_bin" ls --json'
-SECOND_SUFFIX = """exec "$hc_bin" attach -- 'box/t4'"""
-FAIL_SUFFIX = """exec "$hc_bin" attach -- 'box/bad'"""
+LIST_SUFFIX = """exec "$hc_bin" 'ls' '--json'"""
+SECOND_SUFFIX = """exec "$hc_bin" 'attach' '--' 'box/t4'"""
+FAIL_SUFFIX = """exec "$hc_bin" 'attach' '--' 'box/bad'"""
 TUI_LIST_SUFFIX = "herdr_tui_roster"
-TUI_BUSY_SUFFIX = """exec "$herdr_bin" --session 'office' terminal attach 'term_busy'"""
-TUI_FAST_SUFFIX = """exec "$herdr_bin" --session 'office' terminal attach 'term_fast'"""
-TUI_GET_EXISTING = """exec "$herdr_bin" --session 'office' pane get 'w1:p1'"""
-TUI_RENAME = """exec "$herdr_bin" --session 'office' pane rename 'w1:p1' 'Atlas Lab 2'"""
-TUI_RENAME_TAB = """exec "$herdr_bin" --session 'office' tab rename 'w1:t1' 'Review tab'"""
-TUI_CREATE_TAB = """exec "$herdr_bin" --session 'office' tab create --workspace 'w1' --no-focus"""
-TUI_GET_NEW = """exec "$herdr_bin" --session 'office' pane get 'w1:p2'"""
-CORE_CREATE_SHELL = """exec "$hc_bin" run --bg --json --no-parent --name 'shell-fixture'"""
-ATTACH_SUFFIX = """exec "$hc_bin" attach -- 'box/t3'"""
+TUI_BUSY_SUFFIX = """exec "$herdr_bin" '--session' 'office' 'terminal' 'attach' 'term_busy'"""
+TUI_FAST_SUFFIX = """exec "$herdr_bin" '--session' 'office' 'terminal' 'attach' 'term_fast'"""
+TUI_GET_EXISTING = """exec "$herdr_bin" '--session' 'office' 'pane' 'get' 'w1:p1'"""
+TUI_RENAME = """exec "$herdr_bin" '--session' 'office' 'pane' 'rename' 'w1:p1' 'Atlas Lab 2'"""
+TUI_RENAME_TAB = """exec "$herdr_bin" '--session' 'office' 'tab' 'rename' 'w1:t1' 'Review tab'"""
+TUI_CREATE_TAB = """exec "$herdr_bin" '--session' 'office' 'tab' 'create' '--workspace' 'w1' '--no-focus'"""
+TUI_GET_NEW = """exec "$herdr_bin" '--session' 'office' 'pane' 'get' 'w1:p2'"""
+CORE_CREATE_SHELL = """exec "$hc_bin" 'run' '--bg' '--json' '--no-parent' '--name' 'shell-fixture'"""
+ATTACH_SUFFIX = """exec "$hc_bin" 'attach' '--' 'box/t3'"""
 
 def assert_resolved_command(events, suffix):
     commands = [entry[1] for entry in events if entry[0] == 'exec']
@@ -25,10 +25,11 @@ def assert_resolved_command(events, suffix):
     script_lines = args[2].rstrip().splitlines()
     assert len(script_lines)>1
     if suffix==TUI_LIST_SUFFIX:
-        calls=[line for line in script_lines if '"$herdr_bin" --session' in line]
+        calls=[line for line in script_lines if '"$herdr_bin"' in line]
         assert len(calls)==5, calls
         for line, cli in zip(calls, ('api snapshot','agent list','pane list','tab list','workspace list')):
-            assert ('"$herdr_bin" --session ' + "'office' " + cli) in " ".join(line.split()), calls
+            quoted_cli=" ".join("'%s'" % part for part in cli.split())
+            assert ('"$herdr_bin" ' + "'--session' 'office' " + quoted_cli) in " ".join(line.split()), calls
     elif suffix in (TUI_BUSY_SUFFIX, TUI_FAST_SUFFIX):
         # The version floor must run in this same shell, before Herdr can start.
         joined=" ".join(" ".join(line.split()) for line in script_lines)

@@ -116,7 +116,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                 val live=tunnel ?: throw IOException()
                 closeTunnel={live.close()}
                 coroutineScope {
-                    val hello=JSONObject().put("op","hello").put("version",2)
+                    val hello=JSONObject().put("op","hello").put("version",3)
                         .put("paneId",paneId).put("herdrSession",herdrSession).put("instance",instance).put("after",after)
                     val writer=launch(Dispatchers.IO) {
                         fun write(row:JSONObject){live.output.write((row.toString()+"\n").toByteArray(Charsets.UTF_8));live.output.flush()}
@@ -131,10 +131,10 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                     try {
                         val stream=BufferedInputStream(live.input)
                         while(true) {
-                            val row=withContext(Dispatchers.IO) {readLucidRecord(stream)} ?: break
+                            val row=withContext(Dispatchers.IO) {readLucidChatRecord(stream)} ?: break
                             when(row.optString("type")) {
                                 "hello" -> {
-                                    check(row.optInt("version")==2)
+                                    check(row.optInt("version")==3)
                                     if(herdrSession!=null) check(row.opt("paneId")==paneId && row.opt("herdrSession")==herdrSession)
                                     receivedHello=true
                                     handshakeTimer.cancel()
@@ -443,8 +443,10 @@ private fun LucidApprovalCard(
                         }
                     }
                     HorizontalDivider()
-                    card.options.forEach {option ->
-                        TextButton(enabled=!submitting,onClick={onDecision(option.id)}) {Text(option.name)}
+                    card.options.forEachIndexed {index,option ->
+                        TextButton(enabled=!submitting,onClick={onDecision(option.id)}) {
+                            Text("${index+1}. ${option.name}"+if(option.kind.isEmpty()) "" else " (${option.kind})")
+                        }
                     }
                     TextButton(enabled=!submitting,onClick={onDecision(null)}) {Text(card.cancelLabel)}
                 }

@@ -5,10 +5,10 @@ import org.json.JSONObject
 
 internal object AgentFiles {
     fun root(json: String, terminalId: String): String? {
-        val reply = JSONObject(json)
-        val result = reply.optJSONObject("result")
-        val snapshot = result?.takeIf { it.opt("type") == "session_snapshot" }?.optJSONObject("snapshot")
-        val legacy=reply.takeIf {it.optBoolean("pocket_legacy",false)}
+        val reply = HerdrEnvelope.parse(json)
+        if (HerdrEnvelope.error(reply) != null) return null
+        val snapshot = HerdrEnvelope.snapshot(reply)
+        val legacy = HerdrEnvelope.legacyRoot(reply)
         val agents=snapshot?.optJSONArray("agents") ?: typedRows(legacy,"agent_list","agents")
         val panes=snapshot?.optJSONArray("panes") ?: typedRows(legacy,"pane_list","panes")
         val agentMatches=terminalRows(agents,terminalId,1000) ?: return null
@@ -32,12 +32,12 @@ internal object AgentFiles {
     }
 
     private fun typedRows(legacy:JSONObject?,type:String,field:String):JSONArray? =
-        legacy?.optJSONObject(type)?.optJSONObject("result")?.takeIf {it.opt("type")==type}?.optJSONArray(field)
+        HerdrEnvelope.result(legacy?.optJSONObject(type),type)?.optJSONArray(field)
 
     private fun terminalRows(rows:JSONArray?,id:String,limit:Int):List<JSONObject>? {
         if(rows==null) return emptyList()
-        if(rows.length()>limit) return null
-        return (0 until rows.length()).mapNotNull(rows::optJSONObject).filter {it.opt("terminal_id")==id}
+        val bounded=HerdrEnvelope.bounded(rows,limit) ?: return null
+        return (0 until bounded.length()).mapNotNull(bounded::optJSONObject).filter {it.opt("terminal_id")==id}
     }
 
     fun absolute(value: Any?): String? = (value as? String)?.takeIf { path ->
