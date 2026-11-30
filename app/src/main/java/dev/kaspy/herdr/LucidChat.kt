@@ -74,25 +74,31 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
     LaunchedEffect(session.ready) {if(session.ready) followLatest()}
     val reviewed=reviewedPermissionId?.takeIf {lucidPermission(session.permissions,it)!=null}
     val header=agentSessionHeaderMetrics()
+    val inCall=voice.phase.showsCallControls
     Box(Modifier.fillMaxSize().then(if(overlay) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier)
         .safeDrawingPadding().imePadding()) {
-        if(!session.ready) {
-            Box(Modifier.fillMaxSize().padding(start=12.dp,end=12.dp,top=header.height,bottom=12.dp),contentAlignment=Alignment.Center) {
-                Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                    if(session.running || session.status==null) {
-                        CircularProgressIndicator()
-                        Text("Connecting to Lucid…",Modifier.semantics {liveRegion=LiveRegionMode.Polite})
-                    } else {
-                        Text(session.status.orEmpty(),Modifier.semantics {liveRegion=LiveRegionMode.Polite})
-                        OutlinedButton(onClick={session.connect()}) {Text("Retry connection")}
+        LucidChatViewport(
+            header=header,
+            showCallBar=inCall && !overlay,
+            callBar={LiveVoiceCallBar(voice,avatarScope,avatarAddress)},
+            jumpToBottom=if(session.ready && canJumpToBottom && !overlay) ::followLatest else null,
+            transcript={topPadding,bottomPadding ->
+                if(!session.ready) {
+                    Box(Modifier.fillMaxSize().padding(start=12.dp,end=12.dp,top=topPadding,bottom=12.dp),
+                        contentAlignment=Alignment.Center) {
+                        Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                            if(session.running || session.status==null) {
+                                CircularProgressIndicator()
+                                Text("Connecting to Lucid…",Modifier.semantics {liveRegion=LiveRegionMode.Polite})
+                            } else {
+                                Text(session.status.orEmpty(),Modifier.semantics {liveRegion=LiveRegionMode.Polite})
+                                OutlinedButton(onClick={session.connect()}) {Text("Retry connection")}
+                            }
+                        }
                     }
-                }
-            }
-        } else LucidChatViewport(
-            jumpToBottom=if(canJumpToBottom && !overlay) ::followLatest else null,
-            transcript={bottomPadding ->
+                } else
                 LazyColumn(state=list,modifier=Modifier.fillMaxSize(),
-                    contentPadding=PaddingValues(start=12.dp,end=12.dp,top=header.fadeHeight+4.dp,bottom=bottomPadding),
+                    contentPadding=PaddingValues(start=12.dp,end=12.dp,top=topPadding,bottom=bottomPadding),
                     verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     items(transcript,key={ entry ->
                         when(entry) {
@@ -140,6 +146,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                     }
                 }
             },
+            showComposer=session.ready,
             composer={
                 session.notice?.let {Text(it,Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
                 // Arrival order keeps the oldest pending approval first above the compose box.
@@ -155,20 +162,24 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                         onDecision={optionId -> session.decide(id,optionId)},
                     )
                 }
-                val inCall=voice.phase.showsCallControls
-                voice.audioNotice?.let {Text(it,Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
-                val showStop=session.busy && session.activeTurnSeq>0 && !overlay
-                val showCall=!showStop && body.isBlank() && (voice.canStartFromDock || inCall)
-                if(session.awaitingStop) Text("Stopping…",Modifier.semantics {liveRegion=LiveRegionMode.Polite})
-                if(inCall && !showCall && !overlay) LiveVoiceDockControl(voice,inputEnabled=true)
+                val action=lucidComposeAction(
+                    canStop=session.busy && session.activeTurnSeq>0 && !overlay,
+                    hasDraft=body.isNotBlank(),
+                    canStartCall=voice.canStartFromDock && !overlay,
+                    inCall=inCall,
+                )
                 val trailing:@Composable ()->Unit = {
-                    if(showStop) LucidStopButton(enabled=!session.awaitingStop,onStop={session.requestStop()})
-                    else if(showCall && !overlay) LiveVoiceDockControl(voice,inputEnabled=true)
-                    else LucidSendButton(enabled=body.isNotBlank() && !session.busy && !session.awaitingAck &&
-                        session.permissions.isEmpty() && !overlay,onSend={if(session.submitPrompt(body)) body=""})
+                    when(action) {
+                        LucidComposeAction.Stop -> LucidStopButton(stopping=session.awaitingStop,onStop={session.requestStop()})
+                        LucidComposeAction.Call -> LiveVoiceStartControl(voice)
+                        LucidComposeAction.Send -> LucidSendButton(enabled=body.isNotBlank() && !session.busy && !session.awaitingAck &&
+                            session.permissions.isEmpty() && !overlay,onSend={if(session.submitPrompt(body)) body=""})
+                    }
                 }
-                if(!inCall && !overlay) TerminalDictationControls(
-                    enabled=true,terminalIdentity={session.connectionIdentity.takeIf {session.ready && !voice.phase.showsCallControls}},
+                val allowDictation=!inCall && !overlay
+                TerminalDictationControls(
+                    enabled=allowDictation,buttonEnabled=allowDictation,
+                    terminalIdentity={session.connectionIdentity.takeIf {session.ready && !voice.phase.showsCallControls}},
                     send={id, transcript, autoSend, allowed, completed ->
                         val draft=lucidDictationDraft(body,transcript)
                         if(!allowed() || !session.ready || id!==session.connectionIdentity || draft==null) false
@@ -179,9 +190,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                         }
                     },
                     pressEnter=dictationAutoSend,onExclusiveDock={},chat=true,
-                ) {mic -> LucidMessageCapsule(body,{body=it.take(12000)},mic,trailing)}
-                else LucidMessageCapsule(body,{body=it.take(12000)},
-                    {if(inCall && !overlay) LiveVoiceAudioControls(voice)},trailing)
+                ) {mic -> LucidMessageCapsule(body,{body=it.take(12000)},{if(allowDictation) mic()},trailing)}
             },
         )
         AgentSessionHeader(title,"Back to agents",onBack,onDetails,modifier=Modifier.align(Alignment.TopStart))
@@ -243,38 +252,48 @@ private const val LucidApprovalNeedsTerminal =
     "Lucid sent an approval Pocket can’t display. Answer it in the terminal: Agents → Open terminal."
 
 /**
- * Measure the bottom controls first (including IME-driven sizing, notices and approvals).
- * Padding is inside the scrollable list so old messages can pass underneath the fade,
- * but the newest message can stop entirely above it.
+ * The call bar and composer stay pinned outside the scrollable chat.
+ * Measure both before the transcript so neither covers its first or last message.
  */
 @Composable
 private fun LucidChatViewport(
+    header:AgentSessionHeaderMetrics,
+    showCallBar:Boolean,
+    callBar:@Composable ()->Unit,
     jumpToBottom:(()->Unit)?,
-    transcript:@Composable (Dp)->Unit,
+    transcript:@Composable (Dp,Dp)->Unit,
+    showComposer:Boolean,
     composer:@Composable ()->Unit,
 ) {
     SubcomposeLayout(Modifier.fillMaxSize()) { constraints ->
-        val dock=subcompose("composer") {
+        val barTop=(header.height+4.dp).roundToPx()
+        val bar=if(showCallBar) subcompose("call-bar") {
+            Box(Modifier.fillMaxWidth().padding(horizontal=12.dp)) {callBar()}
+        }.single().measure(constraints.copy(minHeight=0,maxHeight=(constraints.maxHeight-barTop).coerceAtLeast(0)))
+            else null
+        val dock=if(showComposer) subcompose("composer") {
             Box(Modifier.fillMaxWidth()) {
                 Box(Modifier.matchParentSize().background(agentSessionEdgeFade(atBottom=true)))
                 Column(Modifier.fillMaxWidth().padding(
                     start=12.dp,end=12.dp,top=AgentSessionFadeExtension,bottom=12.dp,
                 ),verticalArrangement=Arrangement.spacedBy(8.dp)) {composer()}
             }
-        }.single().measure(constraints.copy(minHeight=0))
+        }.single().measure(constraints.copy(minHeight=0)) else null
+        val topPadding=maxOf(header.fadeHeight.roundToPx(),barTop+(bar?.height ?: 0))+4.dp.roundToPx()
         val messages=subcompose("transcript") {
-            transcript(dock.height.toDp()+8.dp)
+            transcript(topPadding.toDp(),(dock?.height ?: 0).toDp()+8.dp)
         }.single().measure(Constraints.fixed(constraints.maxWidth,constraints.maxHeight))
-        val dockTop=constraints.maxHeight-dock.height
+        val dockTop=constraints.maxHeight-(dock?.height ?: 0)
         val buttonBottom=dockTop+8.dp.roundToPx()
-        val button=if(jumpToBottom!=null && buttonBottom>=PocketControlSize.roundToPx()) {
+        val button=if(jumpToBottom!=null && buttonBottom-PocketControlSize.roundToPx()>=topPadding) {
             subcompose("jump-to-bottom") {LucidJumpToBottom(jumpToBottom)}.single()
                 .measure(constraints.copy(minWidth=0,minHeight=0))
         } else null
         layout(constraints.maxWidth,constraints.maxHeight) {
             messages.placeRelative(0,0)
-            dock.placeRelative(0,dockTop,zIndex=1f)
+            dock?.placeRelative(0,dockTop,zIndex=1f)
             button?.placeRelative((constraints.maxWidth-button.width)/2,buttonBottom-button.height,zIndex=2f)
+            bar?.placeRelative(0,barTop,zIndex=3f)
         }
     }
 }
@@ -299,6 +318,14 @@ private fun LucidJumpToBottom(onClick:()->Unit) {
             }
         }
     }
+}
+
+internal enum class LucidComposeAction { Stop, Call, Send }
+
+internal fun lucidComposeAction(canStop:Boolean,hasDraft:Boolean,canStartCall:Boolean,inCall:Boolean)=when {
+    canStop -> LucidComposeAction.Stop
+    !hasDraft && canStartCall && !inCall -> LucidComposeAction.Call
+    else -> LucidComposeAction.Send
 }
 
 internal fun lucidDictationDraft(current:String,transcript:String):String? {
@@ -333,8 +360,10 @@ internal fun lucidDictationDraft(current:String,transcript:String):String? {
     }
 }
 
-@Composable private fun LucidStopButton(enabled:Boolean,onStop:()->Unit) {
-    PocketIconControl("Stop agent",onStop,48.dp,enabled=enabled) { color ->
+@Composable private fun LucidStopButton(stopping:Boolean,onStop:()->Unit) {
+    PocketIconControl("Stop agent",onStop,48.dp,enabled=!stopping,modifier=Modifier.semantics {
+        if(stopping) {stateDescription="Stopping";liveRegion=LiveRegionMode.Polite}
+    }) { color ->
         Box(Modifier.size(14.dp).background(color,RoundedCornerShape(2.dp)))
     }
 }
