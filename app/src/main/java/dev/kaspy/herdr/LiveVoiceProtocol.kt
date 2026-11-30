@@ -132,8 +132,9 @@ internal object LiveVoiceProtocol {
         data object Ignore:Event
         data class Audio(val bytes:ByteArray,val epoch:Long?=null):Event
         data class InputTranscript(val id:String,val text:String,val start:Long,val end:Long):Event
-        data class InputCommit(val id:String,val end:Long):Event
-        data class Delegation(val id:String,val offset:Long?,val task:String?=null):Event
+        data class OutputTranscript(val id:String,val text:String,val start:Long,val end:Long):Event
+        data class MissingInput(val id:String,val end:Long?):Event
+        data class Delegation(val id:String,val offset:Long?):Event
     }
 
     private fun epoch(event:JSONObject) = (event.opt("epoch") as? Number)?.toLong()?.takeIf {it>=0}
@@ -156,27 +157,24 @@ internal object LiveVoiceProtocol {
                 val bytes=Base64.getDecoder().decode(delta)
                 if(bytes.size>=2 && bytes.size%2==0) Event.Audio(bytes,epoch(event)) else Event.Error
             }
-            "session.input_transcript.delta" -> {
-                val id=(event.opt("event_id") as? String)?.takeIf(::validId) ?: return@runCatching Event.Ignore
-                val text=(event.opt("delta") as? String)?.takeIf {it.length in 1..4096} ?: return@runCatching Event.Ignore
-                val end=timestamp(event.opt("end_ms")) ?: return@runCatching Event.Ignore
-                if(!event.has("start_ms")) {
-                    // FOSS-Live's input event carries either final text or a
-                    // native-audio marker. It is input provenance, not a draft.
-                    if(text.isBlank()) Event.Ignore else Event.InputCommit(id,end)
-                } else {
-                    val start=timestamp(event.opt("start_ms"))?.takeIf {it<=end} ?: return@runCatching Event.Ignore
-                    Event.InputTranscript(id,text,start,end)
-                }
+            "session.input_transcript.delta", "session.output_transcript.delta" -> {
+                val input=event.opt("type")=="session.input_transcript.delta"
+                val id=(event.opt("event_id") as? String)?.takeIf(::validId)
+                    ?: return@runCatching Event.Ignore
+                val end=timestamp(event.opt("end_ms"))
+                val start=if(!event.has("start_ms") && input) end else timestamp(event.opt("start_ms"))
+                val text=(event.opt("delta") as? String)?.takeIf {it.isNotEmpty() && it.length<=8192}
+                if(text==null || start==null || end==null || start>end || event.opt("native_audio")==true) {
+                    if(input) Event.MissingInput(id,end) else Event.Ignore
+                } else if(input) Event.InputTranscript(id,text,start,end)
+                else Event.OutputTranscript(id,text,start,end)
             }
             "session.delegation.created" -> {
                 val delegation=event.optJSONObject("delegation")?.takeIf {it.opt("target")=="client"}
                     ?: return@runCatching Event.Ignore
                 val id=(delegation.opt("id") as? String)?.takeIf(::validId) ?: return@runCatching Event.Ignore
                 val offset=timestamp(event.opt("offset_ms"))
-                val task=(delegation.opt("task") as? String)?.takeIf {it.length in 1..4000 && it.isNotBlank()}
-                if(offset==null && task==null) return@runCatching Event.Ignore
-                Event.Delegation(id,offset,task)
+                Event.Delegation(id,offset)
             }
             "session.output_audio.cleared" -> Event.ClearAudio(epoch(event))
             "session.closed" -> Event.Closed

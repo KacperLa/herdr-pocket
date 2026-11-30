@@ -72,7 +72,7 @@ class LiveVoiceWireTest {
                             output.write(byteArrayOf(0x8a.toByte(),0))
                             output.flush()
                         }
-                        frame(output,"""{"type":"session.delegation.created","delegation":{"id":"del_1","target":"client","task":"Check unit tests"}}""")
+                        frame(output,"""{"type":"session.delegation.created","offset_ms":1000,"delegation":{"id":"del_1","target":"client"}}""")
                         val progress=readClient(input,output)
                         assertEquals("session.commentary.append",progress.getString("type"))
                         assertFalse(progress.has("delegation_id"))
@@ -95,8 +95,8 @@ class LiveVoiceWireTest {
                         voice.text(LiveVoiceProtocol.audio(byteArrayOf(1,2),2))
                         voice.startSessionHeartbeat()
                         val event=LiveVoiceProtocol.parse(voice.read()!!) as LiveVoiceProtocol.Event.Delegation
-                        assertEquals("Check unit tests",event.task)
-                        assertNull(event.offset)
+                        assertEquals("del_1",event.id)
+                        assertEquals(1000L,event.offset)
                         voice.text(checkNotNull(LiveVoiceProtocol.progress(
                             "The agent is waiting for approval in Lucid chat.","pocket-progress-fixture")))
                         assertEquals(LiveVoiceProtocol.Event.ProgressAck("pocket-progress-fixture"),LiveVoiceProtocol.parse(voice.read()!!))

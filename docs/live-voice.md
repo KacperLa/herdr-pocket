@@ -15,6 +15,16 @@ trusted service:
 Connection changes save when you finish editing a field.
 A different service or URL needs its own API key.
 
+In the same settings, configure **Task drafting** with a trusted, HTTPS
+OpenAI-compatible Chat Completions URL, its model ID, and its own key. You can
+paste an API base URL (such as `https://provider.example/v1`) or the full
+`/chat/completions` URL. The task key is masked and tied to that URL. The
+drafting service receives recent call transcripts as text only after a client
+delegation; it does not receive microphone audio, your Live API key, or tool access.
+FOSS-Live native audio needs `native_audio_transcripts` enabled with a working
+STT endpoint. Without usable transcription, Pocket asks the caller to repeat
+the task rather than using a provider-supplied task string.
+
 **Lucid:** Tap the waveform to start the call immediately. Android may ask for
 microphone permission the first time; the relay-ticket profile still needs its
 one-time ticket. Pocket reads the reply
@@ -35,8 +45,11 @@ proximity sensor, when supported, to turn the screen off near your ear and back
 on when you move away. The mic button mutes what Pocket sends to the Live Voice
 service without interrupting playback. Mute applies only to the current call.
 
-Pocket sends fresh, valid caller requests and shares verified replies without
-per-request dialogs. Uncertain input is not sent. Handoff and readback outcomes
+GPT Live and FOSS-Live use the same handoff: Pocket accumulates the transcript,
+then takes a snapshot at `session.delegation.created`. The drafting model uses
+the current caller request plus recent context. Pocket submits only a fresh,
+valid draft and shares verified replies without per-request dialogs. Missing
+transcripts, uncertain inputs, and invalid drafts are not sent to Lucid. Handoff and readback outcomes
 are recorded in diagnostics without copying the request or reply text.
 
 Stored replies are not silently cropped or summarized. FOSS-Live receives up to

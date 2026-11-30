@@ -5,24 +5,98 @@ internal object LucidVoicePrompt {
         !text.startsWith("-") && text.none {it.isISOControl() || it=='\u2028' || it=='\u2029'}
 }
 
-/** The server sends timed fragments, not a complete utterance or a ready-to-send task. */
 internal class LiveVoiceTranscript {
-    private data class Fragment(val eventId:String,val text:String,val start:Long,val end:Long)
+    data class Line(val role:String,val text:String)
+    data class Snapshot(val context:List<Line>,val request:String)
+    private data class Fragment(val user:Boolean,val text:String,val start:Long,val end:Long)
     private val fragments=ArrayDeque<Fragment>()
+    private val ids=HashSet<String>()
     private var usedThrough=-1L
+    private var lostInputThrough=-1L
+    private var untimedFailure=false
 
-    fun add(event:LiveVoiceProtocol.Event.InputTranscript) {
-        if(event.end<=usedThrough || fragments.any {it.eventId==event.id}) return
-        if(fragments.size>=128) fragments.removeFirst()
-        fragments.addLast(Fragment(event.id,event.text,event.start,event.end))
+    fun add(event:LiveVoiceProtocol.Event) {
+        val (id,fragment)=when(event) {
+            is LiveVoiceProtocol.Event.InputTranscript ->
+                event.id to Fragment(true,event.text,event.start,event.end)
+            is LiveVoiceProtocol.Event.OutputTranscript ->
+                event.id to Fragment(false,event.text,event.start,event.end)
+            is LiveVoiceProtocol.Event.MissingInput -> {
+                if(remember(event.id)) {
+                    if(event.end==null) untimedFailure=true
+                    else lostInputThrough=maxOf(lostInputThrough,event.end)
+                }
+                return
+            }
+            is LiveVoiceProtocol.Event.OperationFault -> {
+                untimedFailure=true
+                return
+            }
+            else -> return
+        }
+        if(!remember(id)) return
+        if(fragments.size>=128) {
+            val removed=fragments.removeFirst()
+            if(removed.user) lostInputThrough=maxOf(lostInputThrough,removed.end)
+        }
+        fragments.addLast(fragment)
     }
 
-    fun draft(offset:Long):String {
-        val limit=offset+1200
-        val request=fragments.filter {it.end in (usedThrough+1)..limit && it.start>=maxOf(0,offset-45_000)}
-        if(request.isNotEmpty()) usedThrough=request.maxOf {it.end}
-        while(fragments.firstOrNull()?.end?.let {it<=usedThrough}==true) fragments.removeFirst()
-        return request.joinToString("") {it.text}
-            .replace(Regex("[\\p{Cc}\\s]+")," ").trim().take(4000)
+    private fun remember(id:String):Boolean {
+        if(id in ids) return false
+        if(ids.size>=8192) {
+            untimedFailure=true
+            return false
+        }
+        ids.add(id)
+        return true
+    }
+
+    // Called inline when delegation arrives. Later audio never changes this snapshot.
+    fun claim(offset:Long?):Snapshot? {
+        val prior=usedThrough
+        if(offset==null || offset<=prior) return null
+        usedThrough=offset
+        val failed=untimedFailure || lostInputThrough>prior
+        untimedFailure=false
+        if(failed || fragments.any {it.user && it.start<offset && it.end>offset}) return null
+        val eligible=fragments.filter {it.end<=offset && it.start>=maxOf(0,offset-90_000)}
+        val fresh=eligible.filter {it.user && it.end>prior}
+        if(fresh.isEmpty() || offset-fresh.last().end>45_000L ||
+            fresh.any {it.start<prior} || fresh.sumOf {it.text.length}>12_000) return null
+        val latest=fresh.last()
+        val current=eligible.takeWhile {it!==latest}.plus(latest).takeLastWhile {it.user && it.end>prior}
+        val request=normalize(current.joinToString("") {it.text}).takeIf {it.isNotBlank()} ?: return null
+        val context=mutableListOf<Line>()
+        for(f in eligible.takeWhile {it!==current.first()}) {
+            val role=if(f.user) "user" else "assistant"
+            if(context.lastOrNull()?.role==role) {
+                val previous=context.removeAt(context.lastIndex)
+                context+=Line(role,(previous.text+f.text).takeLast(1500))
+            } else context+=Line(role,f.text.takeLast(1500))
+        }
+        return Snapshot(context.takeLast(6).map {it.copy(text=normalize(it.text))},request)
+    }
+
+    companion object {
+        private val spacing=Regex("[\\p{Cc}\\s\\u2028\\u2029]+")
+        fun normalize(text:String)=text.replace(spacing," ").trim()
+    }
+}
+
+
+/** The call owns one serial ledger for either provider, discarded when it ends. */
+internal class LiveDelegationLedger {
+    data class Handoff(val id:String,val snapshot:LiveVoiceTranscript.Snapshot?)
+    private val timeline=LiveVoiceTranscript()
+    private val reserved=HashSet<String>()
+
+    fun accept(event:LiveVoiceProtocol.Event):Handoff? {
+        if(event !is LiveVoiceProtocol.Event.Delegation) {
+            timeline.add(event)
+            return null
+        }
+        if(reserved.size>=512 || !reserved.add(event.id)) return null
+        return Handoff(event.id,timeline.claim(event.offset))
     }
 }

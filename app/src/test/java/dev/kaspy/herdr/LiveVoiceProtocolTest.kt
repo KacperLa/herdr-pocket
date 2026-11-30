@@ -104,11 +104,10 @@ class LiveVoiceProtocolTest {
         assertFalse(session.has("store"))
     }
 
-    @Test fun fossVoiceRoundTripDoesNotRequireTranscriptAndFlushesOnInterruption() {
+    @Test fun metadataCannotProvideTaskAndInterruptionClearsAudio() {
         val delegation=LiveVoiceProtocol.parse(
             """{"type":"session.delegation.created","delegation":{"id":"del_demo","target":"client","task":"Check unit tests"}}"""
         ) as LiveVoiceProtocol.Event.Delegation
-        assertEquals("Check unit tests",delegation.task)
         assertNull(delegation.offset)
         val outgoing=JSONObject(LiveVoiceProtocol.commentary(delegation.id,"All checks passed.","evt_result"))
         assertEquals("del_demo",outgoing.getString("delegation_id"))

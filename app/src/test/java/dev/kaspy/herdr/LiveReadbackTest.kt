@@ -102,18 +102,12 @@ class LiveReadbackTest {
         }
     }
 
-    @Test fun fossAudioCommitIsFreshOneUseAndCannotBeReplayed() {
+    @Test fun fossNativeAudioMarkerIsNotTextEvidence() {
         val event=LiveVoiceProtocol.parse(
-            """{"type":"session.input_transcript.delta","event_id":"evt001","delta":"[Audio input — native understanding; no transcript]","native_audio":true,"end_ms":200}""")
-        assertEquals(LiveVoiceProtocol.Event.InputCommit("evt001",200),event)
-        val commits=LiveVoiceCallerInput()
-        commits.record(event as LiveVoiceProtocol.Event.InputCommit)
-        assertFalse(commits.claimAt(null))
-        assertFalse(commits.claimAt(199))
-        assertFalse(commits.claimAt(45_201))
-        assertTrue(commits.claimAt(201))
-        assertFalse(commits.claimAt(202))
-        commits.record(event)
-        assertFalse(commits.claimAt(203))
+            """{"type":"session.input_transcript.delta","event_id":"evt001","delta":"[Audio input: no transcript]","native_audio":true,"end_ms":200}""")
+        assertEquals(LiveVoiceProtocol.Event.MissingInput("evt001",200),event)
+        val transcript=LiveVoiceTranscript()
+        transcript.add(event)
+        assertNull(transcript.claim(201))
     }
 }

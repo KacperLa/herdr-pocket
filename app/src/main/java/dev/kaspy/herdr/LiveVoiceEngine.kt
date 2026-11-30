@@ -125,7 +125,11 @@ internal class LiveVoiceEngine(
                     is LiveVoiceProtocol.Event.OperationFault -> {
                         if(!event.fault.recoverable(profile,sessionStarted))
                             throw Setup("The Live endpoint reported a voice error.")
-                        if(!finishing.get()) onWarning(event.fault)
+                        if(!finishing.get()) {
+                            if(event.fault in listOf(LiveVoiceProtocol.VoiceFault.TRANSCRIPTION,
+                                    LiveVoiceProtocol.VoiceFault.TRANSCRIPTION_SCHEMA)) onEvent(event)
+                            onWarning(event.fault)
+                        }
                     }
                     is LiveVoiceProtocol.Event.CommentaryAck ->
                         completeReadback(event.clientEventId,LiveReadback.Delivery.ACCEPTED)
@@ -140,7 +144,8 @@ internal class LiveVoiceEngine(
                         }
                     }
                     LiveVoiceProtocol.Event.Error -> throw Setup("The endpoint rejected or interrupted the Live session. Check the service type, API key, and Live endpoint.")
-                    is LiveVoiceProtocol.Event.InputTranscript, is LiveVoiceProtocol.Event.InputCommit,
+                    is LiveVoiceProtocol.Event.InputTranscript, is LiveVoiceProtocol.Event.OutputTranscript,
+                    is LiveVoiceProtocol.Event.MissingInput,
                     is LiveVoiceProtocol.Event.Delegation ->
                         if(sessionStarted && !finishing.get()) onEvent(event)
                     LiveVoiceProtocol.Event.Ignore -> Unit
