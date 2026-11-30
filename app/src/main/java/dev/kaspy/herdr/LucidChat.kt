@@ -2,6 +2,7 @@ package dev.kaspy.herdr
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -24,6 +25,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
@@ -34,6 +36,8 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import android.graphics.BitmapFactory
 import java.io.BufferedInputStream
@@ -229,107 +233,109 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
     val header=agentSessionHeaderMetrics()
     Box(Modifier.fillMaxSize().then(if(overlay) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier)
         .safeDrawingPadding().imePadding()) {
-        Column(Modifier.fillMaxSize().padding(start=12.dp,end=12.dp,bottom=12.dp),
-            verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            if(!ready) {
-                Box(Modifier.weight(1f).fillMaxWidth().padding(top=header.height),contentAlignment=Alignment.Center) {
-                    Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                        if(job!=null || status==null) {
-                            CircularProgressIndicator()
-                            Text("Connecting to Lucid…",Modifier.semantics {liveRegion=LiveRegionMode.Polite})
-                        } else {
-                            Text(status.orEmpty(),Modifier.semantics {liveRegion=LiveRegionMode.Polite})
-                            OutlinedButton(onClick=::connect) {Text("Retry connection")}
-                        }
+        if(!ready) {
+            Box(Modifier.fillMaxSize().padding(start=12.dp,end=12.dp,top=header.height,bottom=12.dp),contentAlignment=Alignment.Center) {
+                Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    if(job!=null || status==null) {
+                        CircularProgressIndicator()
+                        Text("Connecting to Lucid…",Modifier.semantics {liveRegion=LiveRegionMode.Polite})
+                    } else {
+                        Text(status.orEmpty(),Modifier.semantics {liveRegion=LiveRegionMode.Polite})
+                        OutlinedButton(onClick=::connect) {Text("Retry connection")}
                     }
                 }
-            } else {
-            LazyColumn(state=list,modifier=Modifier.weight(1f).fillMaxWidth(),
-                contentPadding=PaddingValues(top=header.fadeHeight+4.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                items(transcript,key={ entry ->
-                    when(entry) {
-                        is LucidTranscriptItem.Event -> entry.row.optLong("seq")
-                        is LucidTranscriptItem.Progress -> "progress:$instance:${entry.firstSeq}"
-                    }
-                }) { entry ->
-                    if(entry is LucidTranscriptItem.Progress) {
-                        LucidProgressGroup(entry.lines)
-                        return@items
-                    }
-                    val row=(entry as LucidTranscriptItem.Event).row
-                    when(row.optString("type")) {
-                        "user","text" -> LucidTextBubble(
-                            outgoing=row.optString("type")=="user",
-                            continuation=row.optBoolean("continuesReply"),
-                            text=row.optString("text"),
-                        )
-                        "plan" -> LucidStatusUpdate("Plan",row.events("entries").map { entry ->
-                            lucidSafeDisplay(listOf(entry.optString("text"),entry.optString("status"))
-                                .filter(String::isNotBlank).joinToString(" · "))
-                        }.filter(String::isNotBlank))
-                        "permission" -> if(row.optString("permissionId") !in permissions) {
-                            val id=row.optString("permissionId")
-                            val result=history.lastOrNull {it.optString("type")=="permissionResolved" && it.optString("permissionId")==id}
-                            val chosen=row.events("options").firstOrNull {it.optString("id")==result?.optString("optionId")}
-                            val outcome=when {
-                                result?.optBoolean("cancelled")==true || chosen?.optString("kind")=="reject_once" -> "Declined"
-                                chosen?.optString("kind")=="allow_once" -> "Allowed once"
-                                else -> "Approval closed"
+            }
+        } else LucidChatViewport(
+            transcript={bottomPadding ->
+                LazyColumn(state=list,modifier=Modifier.fillMaxSize(),
+                    contentPadding=PaddingValues(start=12.dp,end=12.dp,top=header.fadeHeight+4.dp,bottom=bottomPadding),
+                    verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    items(transcript,key={ entry ->
+                        when(entry) {
+                            is LucidTranscriptItem.Event -> entry.row.optLong("seq")
+                            is LucidTranscriptItem.Progress -> "progress:$instance:${entry.firstSeq}"
+                        }
+                    }) { entry ->
+                        if(entry is LucidTranscriptItem.Progress) {
+                            LucidProgressGroup(entry.lines)
+                            return@items
+                        }
+                        val row=(entry as LucidTranscriptItem.Event).row
+                        when(row.optString("type")) {
+                            "user","text" -> LucidTextBubble(
+                                outgoing=row.optString("type")=="user",
+                                continuation=row.optBoolean("continuesReply"),
+                                text=row.optString("text"),
+                            )
+                            "plan" -> LucidStatusUpdate("Plan",row.events("entries").map { entry ->
+                                lucidSafeDisplay(listOf(entry.optString("text"),entry.optString("status"))
+                                    .filter(String::isNotBlank).joinToString(" · "))
+                            }.filter(String::isNotBlank))
+                            "permission" -> if(row.optString("permissionId") !in permissions) {
+                                val id=row.optString("permissionId")
+                                val result=history.lastOrNull {it.optString("type")=="permissionResolved" && it.optString("permissionId")==id}
+                                val chosen=row.events("options").firstOrNull {it.optString("id")==result?.optString("optionId")}
+                                val outcome=when {
+                                    result?.optBoolean("cancelled")==true || chosen?.optString("kind")=="reject_once" -> "Declined"
+                                    chosen?.optString("kind")=="allow_once" -> "Allowed once"
+                                    else -> "Approval closed"
+                                }
+                                Text("$outcome · "+lucidSafeDisplay(row.optString("title"),500),style=MaterialTheme.typography.bodyMedium)
                             }
-                            Text("$outcome · "+lucidSafeDisplay(row.optString("title"),500),style=MaterialTheme.typography.bodyMedium)
+                            "image" -> LucidInlineImage(row)
+                            "done" -> if(row.optString("reason")=="agent_error") Text("The ACP agent couldn’t complete the turn.")
                         }
-                        "image" -> LucidInlineImage(row)
-                        "done" -> if(row.optString("reason")=="agent_error") Text("The ACP agent couldn’t complete the turn.")
+                    }
+                    item(key="conversation-end") {
+                        if(busy && permissions.isEmpty()) LucidActivityRow(avatarScope,avatarAddress,activity)
+                        else Spacer(Modifier.height(1.dp))
                     }
                 }
-                item(key="conversation-end") {
-                    if(busy && permissions.isEmpty()) LucidActivityRow(avatarScope,avatarAddress,activity)
-                    else Spacer(Modifier.height(1.dp))
-                }
-            }
-            notice?.let {Text(it,Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
-            // Pending decisions remain reachable even if the user scrolls or the transcript is replayed.
-            val permission=permissions.values.firstOrNull()
-            if(ready && permission!=null) {
-                val id=permission.optString("permissionId")
-                Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
-                    Text("Approval needed · "+lucidSafeDisplay(permission.optString("title"),500),
-                        Modifier.semantics {liveRegion=LiveRegionMode.Polite})
-                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(enabled=pendingDecision==null,onClick={ask=permission}){Text("Review")}
-                        TextButton(enabled=pendingDecision==null,onClick={
-                            val request=UUID.randomUUID().toString()
-                            if(send("permission",request,JSONObject().put("permissionId",id).put("cancel",true))) pendingDecision=request to id
-                        }) {Text("Decline")}
+            },
+            composer={
+                notice?.let {Text(it,Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
+                // Pending decisions remain reachable even if the user scrolls or the transcript is replayed.
+                val permission=permissions.values.firstOrNull()
+                if(permission!=null) {
+                    val id=permission.optString("permissionId")
+                    Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
+                        Text("Approval needed · "+lucidSafeDisplay(permission.optString("title"),500),
+                            Modifier.semantics {liveRegion=LiveRegionMode.Polite})
+                        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(enabled=pendingDecision==null,onClick={ask=permission}){Text("Review")}
+                            TextButton(enabled=pendingDecision==null,onClick={
+                                val request=UUID.randomUUID().toString()
+                                if(send("permission",request,JSONObject().put("permissionId",id).put("cancel",true))) pendingDecision=request to id
+                            }) {Text("Decline")}
+                        }
                     }
                 }
-            }
-            val inCall=voice.phase.showsCallControls
-            voice.audioNotice?.let {Text(it,Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
-            val showCall=body.isBlank() && (voice.canStartFromDock || inCall)
-            if(inCall && !showCall && !overlay) LiveVoiceDockControl(voice,inputEnabled=true)
-            val trailing:@Composable ()->Unit = {
-                if(showCall && !overlay) LiveVoiceDockControl(voice,inputEnabled=true)
-                else LucidSendButton(enabled=body.isNotBlank() && !busy && pendingPrompt==null &&
-                    pendingDecision==null && permissions.isEmpty() && !overlay,onSend={submitMessage(body)})
-            }
-            if(!inCall && !overlay) TerminalDictationControls(
-                enabled=true,terminalIdentity={connection.takeIf {ready && !voice.phase.showsCallControls}},
-                send={id, transcript, autoSend, allowed, completed ->
-                    val draft=lucidDictationDraft(body,transcript)
-                    if(!allowed() || !ready || id!==connection || draft==null) false
-                    else {
-                        if(!autoSend || !submitMessage(draft)) body=draft
-                        completed(true)
-                        true
-                    }
-                },
-                pressEnter=dictationAutoSend,onExclusiveDock={},chat=true,
-            ) {mic -> LucidMessageCapsule(body,{body=it.take(12000)},mic,trailing)}
-            else LucidMessageCapsule(body,{body=it.take(12000)},
-                {if(inCall && !overlay) LiveVoiceAudioControls(voice)},trailing)
-            }
-        }
+                val inCall=voice.phase.showsCallControls
+                voice.audioNotice?.let {Text(it,Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
+                val showCall=body.isBlank() && (voice.canStartFromDock || inCall)
+                if(inCall && !showCall && !overlay) LiveVoiceDockControl(voice,inputEnabled=true)
+                val trailing:@Composable ()->Unit = {
+                    if(showCall && !overlay) LiveVoiceDockControl(voice,inputEnabled=true)
+                    else LucidSendButton(enabled=body.isNotBlank() && !busy && pendingPrompt==null &&
+                        pendingDecision==null && permissions.isEmpty() && !overlay,onSend={submitMessage(body)})
+                }
+                if(!inCall && !overlay) TerminalDictationControls(
+                    enabled=true,terminalIdentity={connection.takeIf {ready && !voice.phase.showsCallControls}},
+                    send={id, transcript, autoSend, allowed, completed ->
+                        val draft=lucidDictationDraft(body,transcript)
+                        if(!allowed() || !ready || id!==connection || draft==null) false
+                        else {
+                            if(!autoSend || !submitMessage(draft)) body=draft
+                            completed(true)
+                            true
+                        }
+                    },
+                    pressEnter=dictationAutoSend,onExclusiveDock={},chat=true,
+                ) {mic -> LucidMessageCapsule(body,{body=it.take(12000)},mic,trailing)}
+                else LucidMessageCapsule(body,{body=it.take(12000)},
+                    {if(inCall && !overlay) LiveVoiceAudioControls(voice)},trailing)
+            },
+        )
         AgentSessionHeader(title,"Back to agents",onBack,onDetails,modifier=Modifier.align(Alignment.TopStart))
     }
     if(ready && !overlay) ask?.let { permission ->
@@ -352,6 +358,32 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                 }
             }},
             confirmButton={TextButton(onClick={ask=null}){Text("Close")}})
+    }
+}
+
+/**
+ * Measure the bottom controls first (including IME-driven sizing, notices and approvals).
+ * Padding is inside the scrollable list so old messages can pass underneath the fade,
+ * but the newest message can stop entirely above it.
+ */
+@Composable
+private fun LucidChatViewport(transcript:@Composable (Dp)->Unit,composer:@Composable ()->Unit) {
+    SubcomposeLayout(Modifier.fillMaxSize()) { constraints ->
+        val dock=subcompose("composer") {
+            Box(Modifier.fillMaxWidth()) {
+                Box(Modifier.matchParentSize().background(agentSessionEdgeFade(atBottom=true)))
+                Column(Modifier.fillMaxWidth().padding(
+                    start=12.dp,end=12.dp,top=AgentSessionFadeExtension,bottom=12.dp,
+                ),verticalArrangement=Arrangement.spacedBy(8.dp)) {composer()}
+            }
+        }.single().measure(constraints.copy(minHeight=0))
+        val messages=subcompose("transcript") {
+            transcript(dock.height.toDp()+8.dp)
+        }.single().measure(Constraints.fixed(constraints.maxWidth,constraints.maxHeight))
+        layout(constraints.maxWidth,constraints.maxHeight) {
+            messages.placeRelative(0,0)
+            dock.placeRelative(0,constraints.maxHeight-dock.height,zIndex=1f)
+        }
     }
 }
 
