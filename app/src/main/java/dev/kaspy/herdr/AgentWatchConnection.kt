@@ -70,14 +70,14 @@ internal class AgentWatchConnection(
                                 opened.close()
                                 throw IOException("Watch closed")
                             }
-                            opened.connect(InetSocketAddress(host,port),SshTransport.CONNECT_MS)
+                            opened.connect(InetSocketAddress(host,port),SshTiming.watch.connectMs)
                             return opened
                         }
                         override fun getInputStream(s:Socket)=s.getInputStream()
                         override fun getOutputStream(s:Socket)=s.getOutputStream()
                     })
-                    SshTransport.configure(transport,pin)
-                    try { transport.connect(SshTransport.CONNECT_MS) }
+                    SshTransport.configure(transport,pin,SshTiming.watch)
+                    try { transport.connect(SshTiming.watch.connectMs) }
                     catch(error:JSchException) {
                         if(pin.rejected!=null) throw WatchStopped(AgentWatchState.PIN_FAILED)
                         val message=error.message.orEmpty()

@@ -714,7 +714,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
             val stdin = if (switchSize != null) channel.outputStream else null
             channel.setOutputStream(operationSink(attempt, operation, channel, false))
             channel.setErrStream(operationSink(attempt, operation, channel, true))
-            channel.connect(SshTransport.CONNECT_MS)
+            channel.connect(SshTiming.foreground.connectMs)
             if (switchSize == null) {
                 val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(NON_PTY_DEADLINE_SECONDS)
                 while (operationActive(attempt, operation) && !operation.overflow && !channel.isClosed &&
@@ -892,7 +892,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
             }
             if (!isActive(attempt)) return
             session = client.getSession(config.user, config.host, config.port)
-            SshTransport.configure(session, repository)
+            SshTransport.configure(session, repository, SshTiming.foreground)
             session.setSocketFactory(object : SocketFactory {
                 override fun createSocket(host: String, port: Int): Socket {
                     val socket = Socket()
@@ -903,7 +903,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                         }
                         attempt.socket = socket
                     }
-                    socket.connect(InetSocketAddress(host, port), SshTransport.CONNECT_MS)
+                    socket.connect(InetSocketAddress(host, port), SshTiming.foreground.connectMs)
                     return socket
                 }
                 override fun getInputStream(socket: Socket): InputStream =
@@ -924,7 +924,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                     }
                 override fun getOutputStream(socket: Socket): OutputStream = socket.getOutputStream()
             })
-            session.connect(SshTransport.CONNECT_MS)
+            session.connect(SshTiming.foreground.connectMs)
             // Defense in depth; a connection may not open a channel without a matched pin.
             check(repository.accepted)
             client.removeAllIdentity()
@@ -954,7 +954,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
             // PTYs generally route both streams to stdout. SSH extended data, if
             // present, remains distinct so a non-PTY caller can safely parse JSON.
             channel.setErrStream(outputSink(attempt, channel, stderr = true))
-            channel.connect(SshTransport.CONNECT_MS)
+            channel.connect(SshTiming.foreground.connectMs)
             synchronized(lock) {
                 if (active !== attempt || attempt.timedOut) throw IOException("SSH setup interrupted")
                 attempt.setupComplete = true
