@@ -74,3 +74,20 @@ internal fun readLucidRecord(input:InputStream,maxBytes:Int=410000):JSONObject? 
 internal fun lucidSafeDisplay(text:String,max:Int=16000)=text.take(max).filterNot {
     (it.isISOControl() && it!='\n' && it!='\t') || it in '\u202A'..'\u202E' || it in '\u2066'..'\u2069'
 }
+
+
+internal data class LucidBashApproval(val command:String,val cwd:String)
+
+internal fun lucidBashApproval(row:JSONObject):LucidBashApproval? {
+    val shell=row.optJSONObject("shell") ?: return null
+    val command=shell.opt("command") as? String ?: return null
+    val cwd=shell.opt("cwd") as? String ?: return null
+    // Never display a sanitized or truncated substitute for a command we can approve.
+    fun reviewable(value:String,max:Int,multiLine:Boolean):Boolean =
+        value.isNotBlank() && value.length<=max && value.none { ch ->
+            !(multiLine && ch=='\n') && (ch.isISOControl() || ch.category in setOf(
+                CharCategory.FORMAT,CharCategory.LINE_SEPARATOR,CharCategory.PARAGRAPH_SEPARATOR))
+        }
+    if(!reviewable(command,8000,true) || !reviewable(cwd,1024,false) || !cwd.startsWith("/")) return null
+    return LucidBashApproval(command,cwd)
+}

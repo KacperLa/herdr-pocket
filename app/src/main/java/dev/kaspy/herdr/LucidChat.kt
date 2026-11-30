@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -71,13 +72,16 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
     var instance by remember {mutableStateOf("")}
     var after by remember {mutableLongStateOf(0)}
     var busy by remember {mutableStateOf(false)}
+    var canCancelTurn by remember {mutableStateOf(false)}
+    var activeTurnSeq by remember {mutableLongStateOf(0)}
+    var pendingStop by remember {mutableStateOf<String?>(null)}
     var activity by remember {mutableStateOf<String?>(null)}
     var pendingPrompt by remember {mutableStateOf<String?>(null)}
     var pendingDecision by remember {mutableStateOf<Pair<String,String>?>(null)}
     var ready by remember {mutableStateOf(false)}
     var status by remember {mutableStateOf<String?>(null)}
     var notice by remember {mutableStateOf<String?>(null)}
-    var ask by remember {mutableStateOf<JSONObject?>(null)}
+    var reviewedPermissionId by remember {mutableStateOf<String?>(null)}
     var connection by remember {mutableStateOf<Channel<JSONObject>?>(null)}
     var closeTunnel by remember {mutableStateOf<(() -> Unit)?>(null)}
     var job by remember {mutableStateOf<kotlinx.coroutines.Job?>(null)}
@@ -142,6 +146,8 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                                     instance=row.optString("instance")
                                     after=row.optLong("after")
                                     busy=row.optBoolean("busy")
+                                    canCancelTurn=row.optBoolean("canCancelTurn")
+                                    activeTurnSeq=row.optLong("activeTurnSeq",0)
                                     permissions.clear()
                                     row.events("pending").forEach {permissions[it.optString("permissionId")]=it}
                                     if(row.optBoolean("truncated")) notice="Earlier messages expired."
@@ -152,7 +158,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                                     ready=true
                                     pendingPrompt=null
                                     voiceLink.bind(instance) {id,text ->
-                                        if(!ready || busy || permissions.isNotEmpty() || pendingPrompt!=null || pendingDecision!=null)
+                                        if(!ready || busy || permissions.isNotEmpty() || pendingPrompt!=null || pendingDecision!=null || pendingStop!=null)
                                             false
                                         else queue.trySend(JSONObject().put("op","prompt").put("id",id)
                                             .put("instance",instance).put("text",text)).isSuccess.also {if(it) pendingPrompt=id}
@@ -161,9 +167,15 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                                 "ack" -> {
                                     voiceLink.event(row)
                                     val id=row.optString("id")
+                                    val ordinaryRequest=id==pendingPrompt || id==pendingDecision?.first
                                     if(id==pendingPrompt) pendingPrompt=null
                                     if(id==pendingDecision?.first) pendingDecision=null
-                                    if(!row.optBoolean("ok")) notice="Lucid didn’t accept the request. Check the conversation before trying again."
+                                    if(id==pendingStop) {
+                                        if(!row.optBoolean("ok")) {
+                                            pendingStop=null
+                                            if(row.optString("error")!="turn_not_active") notice="Lucid couldn’t request a stop."
+                                        }
+                                    } else if(ordinaryRequest && !row.optBoolean("ok")) notice="Lucid didn’t accept the request. Check the conversation before trying again."
                                 }
                                 "error" -> {status="The host’s Lucid bridge rejected the connection."; break}
                                 else -> {
@@ -173,13 +185,27 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                                     if(ready) voiceLink.event(row)
                                     when(row.optString("type")) {
                                         "permission" -> if(ready) permissions[row.optString("permissionId")]=row
-                                        "permissionResolved" -> if(ready) permissions.remove(row.optString("permissionId"))
-                                        "user" -> if(ready) busy=true
-                                        "done" -> if(ready) busy=false
+                                        "permissionResolved" -> if(ready) {
+                                            val permissionId=row.optString("permissionId")
+                                            permissions.remove(permissionId)
+                                            if(reviewedPermissionId==permissionId) reviewedPermissionId=null
+                                        }
+                                        "user" -> if(ready) {
+                                            busy=true
+                                            activeTurnSeq=seq
+                                        }
+                                        "done" -> if(ready) {
+                                            busy=false
+                                            activeTurnSeq=0
+                                            pendingStop=null
+                                        }
                                     }
                                     val follow=ready && !list.isScrollInProgress && !list.canScrollForward
                                     activity=lucidActivityUpdate(activity,row)
-                                    appendLucidHistory(history,row)
+                                    val historyRow=if(row.optString("type")=="permission" && row.has("shell"))
+                                        JSONObject(row.toString()).apply {remove("shell")}
+                                    else row
+                                    appendLucidHistory(history,historyRow)
                                     if(history.size>250) history.removeAt(0)
                                     while(history.count {it.optString("type")=="image"}>8) history.removeAt(history.indexOfFirst {it.optString("type")=="image"})
                                     if(follow) followLatest()
@@ -187,13 +213,13 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                             }
                         }
                         if(status==null) {
-                            status=if(pendingPrompt!=null || pendingDecision!=null)
+                            status=if(pendingPrompt!=null || pendingDecision!=null || pendingStop!=null)
                                 "Disconnected before confirmation. Reconnect and check the conversation before resending."
                             else "Disconnected. Reconnect to recover the conversation."
                         }
                     } finally {
                         ready=false
-                        ask=null
+                        reviewedPermissionId=null
                         voiceLink.unbind()
                         handshakeTimer.cancel()
                         live.close()
@@ -202,7 +228,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                 }
             } catch(error:Exception) {
                 if(error is kotlinx.coroutines.CancellationException) throw error
-                status=if(pendingPrompt!=null || pendingDecision!=null)
+                status=if(pendingPrompt!=null || pendingDecision!=null || pendingStop!=null)
                     "Disconnected before confirmation. Reconnect and check the conversation before resending."
                 else "Couldn’t reach Lucid over SSH. Check that Lucid is running on the host."
             } finally {
@@ -213,6 +239,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                 ready=false
                 pendingDecision=null
                 pendingPrompt=null
+                pendingStop=null
                 job=null
                 connection=null
             }
@@ -231,6 +258,22 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
         return true
     }
 
+    fun requestStop() {
+        if(!canCancelTurn || !busy || activeTurnSeq<=0 || pendingStop!=null) return
+        val id=UUID.randomUUID().toString()
+        if(send("cancelTurn",id,JSONObject().put("turnSeq",activeTurnSeq))) {
+            notice=null
+            pendingStop=id
+        } else notice="Couldn’t send the stop request. Try again."
+    }
+
+    LaunchedEffect(pendingStop) {
+        if(pendingStop!=null) {
+            delay(10_000)
+            pendingStop=null
+            notice="Lucid hasn’t confirmed the turn stopped."
+        }
+    }
     LaunchedEffect(Unit) {connect()}
     LaunchedEffect(ready) {if(ready) followLatest()}
     val header=agentSessionHeaderMetrics()
@@ -287,7 +330,12 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                                 Text("$outcome · "+lucidSafeDisplay(row.optString("title"),500),style=MaterialTheme.typography.bodyMedium)
                             }
                             "image" -> LucidInlineImage(row)
-                            "done" -> if(row.optString("reason")=="agent_error") Text("The ACP agent couldn’t complete the turn.")
+                            "done" -> when(row.optString("reason")) {
+                                "agent_error" -> Text("The ACP agent couldn’t complete the turn.")
+                                "cancelled" -> Text("Turn stopped.",style=MaterialTheme.typography.bodyMedium,
+                                    modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})
+                                else -> Unit
+                            }
                         }
                     }
                     item(key="conversation-end") {
@@ -298,28 +346,38 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
             },
             composer={
                 notice?.let {Text(it,Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
-                // Pending decisions remain reachable even if the user scrolls or the transcript is replayed.
-                val permission=permissions.values.firstOrNull()
-                if(permission!=null) {
+                // Keep the oldest pending approval reachable above the compose box.
+                val permission=permissions.values.minByOrNull {it.optString("permissionId").substringAfter("perm_").toLongOrNull() ?: Long.MAX_VALUE}
+                if(permission!=null && !overlay) {
                     val id=permission.optString("permissionId")
-                    Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
-                        Text("Approval needed · "+lucidSafeDisplay(permission.optString("title"),500),
-                            Modifier.semantics {liveRegion=LiveRegionMode.Polite})
-                        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(enabled=pendingDecision==null,onClick={ask=permission}){Text("Review")}
-                            TextButton(enabled=pendingDecision==null,onClick={
+                    LucidApprovalCard(
+                        permission=permission,
+                        count=permissions.size,
+                        expanded=reviewedPermissionId==id,
+                        submitting=pendingDecision!=null,
+                        onToggle={reviewedPermissionId=if(reviewedPermissionId==id) null else id},
+                        onDecision={optionId ->
+                            if(ready && id in permissions && pendingDecision==null) {
                                 val request=UUID.randomUUID().toString()
-                                if(send("permission",request,JSONObject().put("permissionId",id).put("cancel",true))) pendingDecision=request to id
-                            }) {Text("Decline")}
-                        }
-                    }
+                                val payload=JSONObject().put("permissionId",id)
+                                if(optionId==null) payload.put("cancel",true) else payload.put("optionId",optionId)
+                                if(send("permission",request,payload)) {
+                                    notice=null
+                                    pendingDecision=request to id
+                                } else notice="Couldn’t send your approval decision. Try again."
+                            }
+                        },
+                    )
                 }
                 val inCall=voice.phase.showsCallControls
                 voice.audioNotice?.let {Text(it,Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
-                val showCall=body.isBlank() && (voice.canStartFromDock || inCall)
+                val showStop=canCancelTurn && busy && activeTurnSeq>0 && !overlay
+                val showCall=!showStop && body.isBlank() && (voice.canStartFromDock || inCall)
+                if(pendingStop!=null) Text("Stopping…",Modifier.semantics {liveRegion=LiveRegionMode.Polite})
                 if(inCall && !showCall && !overlay) LiveVoiceDockControl(voice,inputEnabled=true)
                 val trailing:@Composable ()->Unit = {
-                    if(showCall && !overlay) LiveVoiceDockControl(voice,inputEnabled=true)
+                    if(showStop) LucidStopButton(enabled=pendingStop==null,onStop=::requestStop)
+                    else if(showCall && !overlay) LiveVoiceDockControl(voice,inputEnabled=true)
                     else LucidSendButton(enabled=body.isNotBlank() && !busy && pendingPrompt==null &&
                         pendingDecision==null && permissions.isEmpty() && !overlay,onSend={submitMessage(body)})
                 }
@@ -342,26 +400,61 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
         )
         AgentSessionHeader(title,"Back to agents",onBack,onDetails,modifier=Modifier.align(Alignment.TopStart))
     }
-    if(ready && !overlay) ask?.let { permission ->
-        val id=permission.optString("permissionId")
-        AlertDialog(onDismissRequest={ask=null},title={Text("Review tool approval")},
-            text={Column(Modifier.heightIn(max=280.dp).fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                Text(lucidSafeDisplay(permission.optString("title"),500))
-                val detail=lucidSafeDisplay(permission.optString("detail"),1000)
-                if(detail.isNotBlank()) {
-                    SelectionContainer {Text(detail,style=MaterialTheme.typography.bodySmall)}
-                    HorizontalDivider()
+}
+
+@Composable
+private fun LucidApprovalCard(
+    permission:JSONObject,
+    count:Int,
+    expanded:Boolean,
+    submitting:Boolean,
+    onToggle:()->Unit,
+    onDecision:(String?)->Unit,
+) {
+    val detail=lucidSafeDisplay(permission.optString("detail"),1000)
+    val shell=lucidBashApproval(permission)
+    val allowReview=if(permission.has("shell")) shell!=null else detail.isNotBlank()
+    val options=permission.events("options").filter {
+        it.optString("id").isNotBlank() && it.optString("kind") in setOf("allow_once","reject_once")
+    }
+    val hasReject=options.any {it.optString("kind")=="reject_once"}
+    val heading=if(shell!=null) "Bash approval needed" else "Approval needed"
+    val headingText=if(count>1) "$heading · $count pending" else heading
+    Surface(shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.surface,
+        border=BorderStroke(1.dp,MaterialTheme.colorScheme.outlineVariant)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp)) {
+            Text(headingText,style=MaterialTheme.typography.labelLarge,
+                modifier=Modifier.semantics {heading();liveRegion=LiveRegionMode.Polite})
+            Text(lucidSafeDisplay(permission.optString("title"),500).ifBlank {"Tool permission"},
+                style=MaterialTheme.typography.bodyMedium,maxLines=if(expanded) 3 else 2,overflow=TextOverflow.Ellipsis)
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                TextButton(onClick=onToggle) {Text(if(expanded) "Hide details" else "Review")}
+                if(!expanded || !hasReject) TextButton(enabled=!submitting,onClick={onDecision(null)}) {Text("Decline")}
+                if(submitting) Text("Sending…",Modifier.semantics {liveRegion=LiveRegionMode.Polite})
+            }
+            if(expanded) {
+                Column(Modifier.heightIn(max=160.dp).verticalScroll(rememberScrollState())) {
+                    if(shell!=null) {
+                        Text("Working directory",style=MaterialTheme.typography.labelMedium)
+                        SelectionContainer {Text(shell.cwd,fontFamily=FontFamily.Monospace)}
+                        Text("Command",style=MaterialTheme.typography.labelMedium)
+                        SelectionContainer {Text(shell.command,fontFamily=FontFamily.Monospace)}
+                        HorizontalDivider()
+                    } else if(detail.isNotBlank()) {
+                        SelectionContainer {Text(detail,style=MaterialTheme.typography.bodySmall)}
+                        HorizontalDivider()
+                    }
+                    options.take(8).forEach {option ->
+                        val allow=option.optString("kind")=="allow_once"
+                        val name=lucidSafeDisplay(option.optString("name"),160)
+                        // Only offer Allow for requests with a reviewable preview.
+                        TextButton(enabled=!submitting && (!allow || allowReview),onClick={onDecision(option.optString("id"))}) {
+                            Text((if(allow) "Allow once" else "Reject") + if(name.isNotBlank()) ": $name" else "")
+                        }
+                    }
                 }
-                permission.events("options").take(8).forEach { option ->
-                    val permit=option.optString("kind")=="allow_once"
-                    TextButton(enabled=ready && id in permissions && pendingDecision==null,onClick={
-                        val request=UUID.randomUUID().toString()
-                        if(send("permission",request,JSONObject().put("permissionId",id).put("optionId",option.optString("id")))) pendingDecision=request to id
-                        ask=null
-                    }) {Text((if(permit) "Allow once: " else "Reject: ")+lucidSafeDisplay(option.optString("name"),160))}
-                }
-            }},
-            confirmButton={TextButton(onClick={ask=null}){Text("Close")}})
+            }
+        }
     }
 }
 
@@ -453,6 +546,12 @@ internal fun lucidDictationDraft(current:String,transcript:String):String? {
             mic()
             trailing()
         }
+    }
+}
+
+@Composable private fun LucidStopButton(enabled:Boolean,onStop:()->Unit) {
+    PocketIconControl("Stop agent",onStop,48.dp,enabled=enabled) { color ->
+        Box(Modifier.size(14.dp).background(color,RoundedCornerShape(2.dp)))
     }
 }
 
