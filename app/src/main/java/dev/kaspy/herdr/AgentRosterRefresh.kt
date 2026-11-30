@@ -1,11 +1,5 @@
 package dev.kaspy.herdr
 
-/** Matches only roster reads, not other operations sharing the same SSH channel queue. */
-internal data class AgentRosterRefresh(val operationId:Long?=null) {
-    val active get()=operationId!=null
-    fun complete(id:Long) = if(operationId==id) AgentRosterRefresh() else this
-}
-
 internal fun canRefreshAgentRoster(
     visible:Boolean,
     connected:Boolean,
