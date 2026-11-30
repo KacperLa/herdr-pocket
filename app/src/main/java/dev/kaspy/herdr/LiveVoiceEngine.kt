@@ -10,7 +10,9 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.EOFException
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -43,7 +45,13 @@ internal class LiveVoiceEngine(
     private val socket=LiveVoiceSocket()
     private val chunks=LiveAudioQueue()
     private val audioGate=Any()
-    private val audioRoute=LiveVoiceAudioRoute(context,audioGate,onOutputs)
+    private var actualOutputId:Int?=null // Serialized by audioGate.
+    private val audioRoute=LiveVoiceAudioRoute(context,audioGate) {outputs ->
+        if(ready.get() && !closed.get() && !finishing.get() && outputs.activeId!=actualOutputId)
+            onDiagnostic(LiveDiagnostics.Event.LIVE_OUTPUT_CHANGED)
+        actualOutputId=outputs.activeId
+        onOutputs(outputs)
+    }
     private val micGate=LiveVoiceMicGate()
     private val capture=AtomicReference<AudioRecord?>()
     private val playback=AtomicReference<AudioTrack?>()
@@ -66,6 +74,7 @@ internal class LiveVoiceEngine(
             socket.connect(address,token)
             socket.text(LiveVoiceProtocol.start(profile))
             var sessionStarted=false
+            var lastPlaybackPressure:Long?=null
             val initialDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(20)
             while(!closed.get()) {
                 if(!sessionStarted && System.nanoTime()>initialDeadline) throw Setup("The Live endpoint did not start a session.")
@@ -91,9 +100,20 @@ internal class LiveVoiceEngine(
                     }
                     is LiveVoiceProtocol.Event.Audio -> {
                         if(finishing.get()) event.bytes.fill(0)
-                        else if(!sessionStarted || !synchronized(audioGate) {
-                            chunks.offer(event)
-                        }) throw IOException()
+                        else {
+                            if(!sessionStarted) {
+                                event.bytes.fill(0)
+                                throw Setup("The Live endpoint sent audio before starting the session.")
+                            }
+                            val queued=synchronized(audioGate) {chunks.offer(event)}
+                            if(queued==LiveAudioQueue.Offer.DROPPED_OLDEST) {
+                                val now=System.nanoTime()
+                                if(lastPlaybackPressure?.let {now-it<TimeUnit.SECONDS.toNanos(3)}!=true) {
+                                    lastPlaybackPressure=now
+                                    onDiagnostic(LiveDiagnostics.Event.LIVE_PLAYBACK_BACKPRESSURE)
+                                }
+                            }
+                        }
                     }
                     is LiveVoiceProtocol.Event.ClearAudio -> if(sessionStarted) clearPlayback(event.epoch)
                     LiveVoiceProtocol.Event.Closed -> {
@@ -130,8 +150,13 @@ internal class LiveVoiceEngine(
         } catch(error:Setup) {
             if(!closed.get() && !finishing.get()) onDiagnostic(LiveDiagnostics.Event.LIVE_PROTOCOL_FAILURE)
             fail(error.message.orEmpty())
-        } catch(_:Exception) {
-            if(!closed.get() && !finishing.get()) onDiagnostic(LiveDiagnostics.Event.LIVE_SOCKET_FAILURE)
+        } catch(error:Exception) {
+            if(!closed.get() && !finishing.get()) onDiagnostic(when(error) {
+                is SocketTimeoutException -> LiveDiagnostics.Event.LIVE_SOCKET_TIMEOUT
+                is EOFException -> LiveDiagnostics.Event.LIVE_SOCKET_EOF
+                is IOException -> LiveDiagnostics.Event.LIVE_SOCKET_FAILURE
+                else -> LiveDiagnostics.Event.LIVE_RECEIVE_FAILURE
+            })
             fail("The Live voice connection ended. Check the endpoint and network, then try again.")
         } finally { close() }
     }
@@ -311,7 +336,11 @@ internal class LiveVoiceEngine(
     }
 
     fun chooseOutput(id:Int?):Boolean = synchronized(audioGate) {
-        ready.get() && !closed.get() && !finishing.get() && audioRoute.choose(id)
+        if(!ready.get() || closed.get() || finishing.get()) return@synchronized false
+        onDiagnostic(LiveDiagnostics.Event.LIVE_OUTPUT_SWITCH_REQUESTED)
+        audioRoute.choose(id).also {changed ->
+            if(!changed) onDiagnostic(LiveDiagnostics.Event.LIVE_OUTPUT_SWITCH_REJECTED)
+        }
     }
 
     fun setMicMuted(muted:Boolean):Boolean {
