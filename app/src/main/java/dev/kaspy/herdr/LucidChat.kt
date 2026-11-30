@@ -60,6 +60,9 @@ private fun JSONObject.events(name:String):List<JSONObject> {
     return (0 until rows.length().coerceAtMost(32)).mapNotNull {rows.optJSONObject(it)}
 }
 
+private enum class LucidPendingKind { PROMPT, DECISION, STOP }
+private data class LucidPendingRequest(val kind:LucidPendingKind,val permissionId:String?=null)
+
 @Composable
 internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:String?,title:String,overlay:Boolean,voice:PocketLiveVoice,voiceLink:LucidVoiceLink,
     avatarScope:AgentAvatarScope?,avatarAddress:String,dictationAutoSend:Boolean,onBack:()->Unit,onDetails:()->Unit,
@@ -73,10 +76,8 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
     var busy by remember {mutableStateOf(false)}
     var canCancelTurn by remember {mutableStateOf(false)}
     var activeTurnSeq by remember {mutableLongStateOf(0)}
-    var pendingStop by remember {mutableStateOf<String?>(null)}
+    val pending=remember {mutableStateMapOf<String,LucidPendingRequest>()}
     var activity by remember {mutableStateOf<String?>(null)}
-    var pendingPrompt by remember {mutableStateOf<String?>(null)}
-    var pendingDecision by remember {mutableStateOf<Pair<String,String>?>(null)}
     var ready by remember {mutableStateOf(false)}
     var status by remember {mutableStateOf<String?>(null)}
     var notice by remember {mutableStateOf<String?>(null)}
@@ -88,6 +89,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
     val canJumpToBottom by remember {derivedStateOf {list.canScrollForward}}
     val transcript by remember {derivedStateOf {lucidTranscriptItems(history)}}
     fun followLatest() {if(transcript.isNotEmpty()) list.requestScrollToItem(transcript.size)}
+    fun hasPending(kind:LucidPendingKind)=pending.values.any {it.kind==kind}
 
 
     fun stop() {
@@ -158,26 +160,27 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                                     check(row.optLong("seq")==after)
                                     if(!busy) activity=null
                                     ready=true
-                                    pendingPrompt=null
+                                    pending.clear()
                                     voiceLink.bind(instance) {id,text ->
-                                        if(!ready || busy || permissions.isNotEmpty() || pendingPrompt!=null || pendingDecision!=null || pendingStop!=null)
+                                        if(!ready || busy || permissions.isNotEmpty() || pending.isNotEmpty())
                                             false
                                         else queue.trySend(JSONObject().put("op","prompt").put("id",id)
-                                            .put("instance",instance).put("text",text)).isSuccess.also {if(it) pendingPrompt=id}
+                                            .put("instance",instance).put("text",text)).isSuccess.also {if(it) pending[id]=LucidPendingRequest(LucidPendingKind.PROMPT)}
                                     }
                                 }
                                 "ack" -> {
                                     voiceLink.event(row)
                                     val id=row.optString("id")
-                                    val ordinaryRequest=id==pendingPrompt || id==pendingDecision?.first
-                                    if(id==pendingPrompt) pendingPrompt=null
-                                    if(id==pendingDecision?.first) pendingDecision=null
-                                    if(id==pendingStop) {
+                                    val kind=pending[id]?.kind
+                                    if(kind==LucidPendingKind.STOP) {
                                         if(!row.optBoolean("ok")) {
-                                            pendingStop=null
+                                            pending.remove(id)
                                             if(row.optString("error")!="turn_not_active") notice="Lucid couldn’t request a stop."
                                         }
-                                    } else if(ordinaryRequest && !row.optBoolean("ok")) notice="Lucid didn’t accept the request. Check the conversation before trying again."
+                                    } else if(kind!=null) {
+                                        pending.remove(id)
+                                        if(!row.optBoolean("ok")) notice="Lucid didn’t accept the request. Check the conversation before trying again."
+                                    }
                                 }
                                 "error" -> {
                                     status=when(row.optString("error")) {
@@ -206,7 +209,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                                         "done" -> if(ready) {
                                             busy=false
                                             activeTurnSeq=0
-                                            pendingStop=null
+                                            pending.keys.filter {pending[it]?.kind==LucidPendingKind.STOP}.forEach {pending.remove(it)}
                                         }
                                     }
                                     val follow=ready && !list.isScrollInProgress && !list.canScrollForward
@@ -223,7 +226,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                             }
                         }
                         if(status==null) {
-                            status=if(pendingPrompt!=null || pendingDecision!=null || pendingStop!=null)
+                            status=if(pending.isNotEmpty())
                                 "Disconnected before confirmation. Reconnect and check the conversation before resending."
                             else "Disconnected. Reconnect to recover the conversation."
                         }
@@ -238,7 +241,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                 }
             } catch(error:Exception) {
                 if(error is kotlinx.coroutines.CancellationException) throw error
-                status=if(pendingPrompt!=null || pendingDecision!=null || pendingStop!=null)
+                status=if(pending.isNotEmpty())
                     "Disconnected before confirmation. Reconnect and check the conversation before resending."
                 else "Couldn’t reach Lucid over SSH. Check that Lucid is running on the host."
             } finally {
@@ -247,9 +250,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                 closeTunnel=null
                 queue.close()
                 ready=false
-                pendingDecision=null
-                pendingPrompt=null
-                pendingStop=null
+                pending.clear()
                 job=null
                 connection=null
             }
@@ -260,28 +261,31 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
         ready && connection?.trySend(payload.put("op",op).put("id",id).put("instance",instance))?.isSuccess==true
 
     fun submitMessage(text:String):Boolean {
-        if(busy || text.isBlank() || pendingPrompt!=null || pendingDecision!=null || permissions.isNotEmpty()) return false
+        if(busy || text.isBlank() || pending.isNotEmpty() || permissions.isNotEmpty()) return false
         val request=UUID.randomUUID().toString()
         if(!send("prompt",request,JSONObject().put("text",text))) return false
-        pendingPrompt=request
+        pending[request]=LucidPendingRequest(LucidPendingKind.PROMPT)
         body=""
         return true
     }
 
     fun requestStop() {
-        if(!canCancelTurn || !busy || activeTurnSeq<=0 || pendingStop!=null) return
+        if(!canCancelTurn || !busy || activeTurnSeq<=0 || hasPending(LucidPendingKind.STOP)) return
         val id=UUID.randomUUID().toString()
         if(send("cancelTurn",id,JSONObject().put("turnSeq",activeTurnSeq))) {
             notice=null
-            pendingStop=id
+            pending[id]=LucidPendingRequest(LucidPendingKind.STOP)
         } else notice="Couldn’t send the stop request. Try again."
     }
 
-    LaunchedEffect(pendingStop) {
-        if(pendingStop!=null) {
+    val stopRequest=pending.entries.firstOrNull {it.value.kind==LucidPendingKind.STOP}?.key
+    LaunchedEffect(stopRequest) {
+        if(stopRequest!=null) {
             delay(10_000)
-            pendingStop=null
-            notice="Lucid hasn’t confirmed the turn stopped."
+            if(pending[stopRequest]!=null) {
+                pending.remove(stopRequest)
+                notice="Lucid hasn’t confirmed the turn stopped."
+            }
         }
     }
     LaunchedEffect(Unit) {connect()}
@@ -363,16 +367,16 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                         permission=permission,
                         count=permissions.size,
                         expanded=reviewedPermissionId==id,
-                        submitting=pendingDecision!=null,
+                        submitting=hasPending(LucidPendingKind.DECISION),
                         onToggle={reviewedPermissionId=if(reviewedPermissionId==id) null else id},
                         onDecision={optionId ->
-                            if(ready && id in permissions && pendingDecision==null) {
+                            if(ready && id in permissions && !hasPending(LucidPendingKind.DECISION)) {
                                 val request=UUID.randomUUID().toString()
                                 val payload=JSONObject().put("permissionId",id)
                                 if(optionId==null) payload.put("cancel",true) else payload.put("optionId",optionId)
                                 if(send("permission",request,payload)) {
                                     notice=null
-                                    pendingDecision=request to id
+                                    pending[request]=LucidPendingRequest(LucidPendingKind.DECISION,permissionId=id)
                                 } else notice="Couldn’t send your approval decision. Try again."
                             }
                         },
@@ -382,13 +386,13 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                 voice.audioNotice?.let {Text(it,Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
                 val showStop=canCancelTurn && busy && activeTurnSeq>0 && !overlay
                 val showCall=!showStop && body.isBlank() && (voice.canStartFromDock || inCall)
-                if(pendingStop!=null) Text("Stopping…",Modifier.semantics {liveRegion=LiveRegionMode.Polite})
+                if(hasPending(LucidPendingKind.STOP)) Text("Stopping…",Modifier.semantics {liveRegion=LiveRegionMode.Polite})
                 if(inCall && !showCall && !overlay) LiveVoiceDockControl(voice,inputEnabled=true)
                 val trailing:@Composable ()->Unit = {
-                    if(showStop) LucidStopButton(enabled=pendingStop==null,onStop=::requestStop)
+                    if(showStop) LucidStopButton(enabled=!hasPending(LucidPendingKind.STOP),onStop=::requestStop)
                     else if(showCall && !overlay) LiveVoiceDockControl(voice,inputEnabled=true)
-                    else LucidSendButton(enabled=body.isNotBlank() && !busy && pendingPrompt==null &&
-                        pendingDecision==null && permissions.isEmpty() && !overlay,onSend={submitMessage(body)})
+                    else LucidSendButton(enabled=body.isNotBlank() && !busy && pending.isEmpty() &&
+                        permissions.isEmpty() && !overlay,onSend={submitMessage(body)})
                 }
                 if(!inCall && !overlay) TerminalDictationControls(
                     enabled=true,terminalIdentity={connection.takeIf {ready && !voice.phase.showsCallControls}},
