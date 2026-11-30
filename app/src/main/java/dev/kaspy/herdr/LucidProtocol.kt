@@ -95,9 +95,14 @@ internal data class LucidApprovalCardModel(val title:String,val description:Stri
 
 internal fun readLucidApprovalCard(row:JSONObject):LucidApprovalCardModel {
     val options=row.optJSONArray("options")
-    return LucidApprovalCardModel(row.getString("title"),row.optString("description"),row.optString("detail"),
-        (0 until (options?.length() ?: 0)).map { index ->
-            val option=requireNotNull(options).getJSONObject(index)
-            LucidApprovalOption(option.optString("id"),option.getString("name"),option.optString("kind"))
-        },row.getString("cancelLabel"))
+    val parsed=options?.let {array ->
+        (0 until array.length()).mapNotNull { index ->
+            val option=array.optJSONObject(index) ?: return@mapNotNull null
+            val id=option.optString("id")
+            if(id.isBlank()) null
+            else LucidApprovalOption(id,option.optString("name"),option.optString("kind"))
+        }
+    } ?: emptyList()
+    return LucidApprovalCardModel(row.optString("title"),row.optString("description"),row.optString("detail"),
+        parsed,row.optString("cancelLabel"))
 }

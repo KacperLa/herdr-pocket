@@ -9,6 +9,30 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class LucidApprovalCardTest {
+    @Test fun parsesApprovalWithoutOptionalFields() {
+        val card=readLucidApprovalCard(JSONObject().put("type","pendingPermission").put("permissionId","perm-1"))
+        assertEquals("",card.title)
+        assertEquals("",card.description)
+        assertEquals("",card.detail)
+        assertEquals("",card.cancelLabel)
+        assertEquals(emptyList<LucidApprovalOption>(),card.options)
+    }
+
+    @Test fun skipsOptionsThatAreNotIdentifiedObjects() {
+        val options=JSONArray().put("not an option").put(JSONObject.NULL)
+            .put(JSONObject().put("name","No id"))
+            .put(JSONObject().put("id","allow").put("name","Allow"))
+        val card=readLucidApprovalCard(JSONObject().put("title","Review").put("options",options)
+            .put("cancelLabel","Cancel"))
+        assertEquals(listOf(LucidApprovalOption("allow","Allow","")),card.options)
+    }
+
+    @Test fun leavesMissingOptionNameAndKindEmpty() {
+        val card=readLucidApprovalCard(JSONObject().put("options",
+            JSONArray().put(JSONObject().put("id","allow"))))
+        assertEquals(listOf(LucidApprovalOption("allow","","")),card.options)
+    }
+
     @Test fun preservesLucidsButtonNamesOrderAndDetailsWithoutInterpretingKinds() {
         val options=JSONArray()
         val names=listOf("Always allow","Reject always","Backend-specific choice")+(0..40).map {"Choice $it"}
