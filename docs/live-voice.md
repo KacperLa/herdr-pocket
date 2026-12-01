@@ -33,7 +33,9 @@ from the same session as the chat. Tool approvals stay in Lucid chat.
 Live calls are available only in Lucid chat. Voice requests go to the same
 conversation, and Pocket reads back only the verified reply to that request.
 FOSS-Live can speak progress for tasks started in the call, including when
-Lucid is waiting for approval. Tool approvals remain manual in Lucid chat.
+Lucid is waiting for approval. That alert carries the original delegation ID;
+ordinary progress does not. An alert already queued for speech may still play
+after a decision. Tool approvals remain manual in Lucid chat.
 To stop a task, use **Stop agent** in the Lucid chat composer. Pocket does not
 interpret speech or delegated text as a stop or replace command. If you need to
 change a running task, stop it in chat, then send the corrected request after
@@ -54,7 +56,7 @@ are recorded in diagnostics without copying the request or reply text.
 
 Stored replies are not silently cropped or summarized. FOSS-Live receives up to
 2,000 Unicode scalars and 8,000 UTF-8 bytes per append, with 16,000 UTF-8 bytes
-per delegation counting separators. Pocket splits at paragraph or complete
+per delegation counting separators and tagged approval alerts. Pocket splits at paragraph or complete
 sentence boundaries, sends each passage after the previous acknowledgement, and
 stops if the route changes or speech is interrupted. If a passage won’t fit, the
 full reply stays in Lucid chat. The service may reject a full speech queue or remove Markdown

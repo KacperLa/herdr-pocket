@@ -26,6 +26,25 @@ class LiveReadbackTest {
         assertNull(LiveReadback.plan(foss,"broken \ud800"))
     }
 
+    @Test fun fossReservesAcceptedApprovalCommentaryAndItsSeparatorBeforeReadback() {
+        val contentBytes=LiveVoiceProtocol.approvalProgressBytes
+        val used=checkNotNull(LiveReadback.fossApprovalCost(0,contentBytes))
+        assertEquals(contentBytes+1,used)
+
+        val first="🙂".repeat(1999)+"。"
+        val secondBytes=LiveReadback.FOSS_TOTAL_UTF8-used-first.toByteArray(Charsets.UTF_8).size-2
+        val second="🙂".repeat((secondBytes-3)/4)+"x".repeat((secondBytes-3)%4)+"。"
+        assertEquals(listOf(first,second),LiveReadback.plan(foss,first+second,used))
+        assertNull(LiveReadback.plan(foss,first+second+"x",used))
+        assertNotNull(LiveReadback.plan(foss,first+second+"x"))
+
+        var consumed=used
+        while(true) consumed=LiveReadback.fossApprovalCost(consumed,contentBytes) ?: break
+        assertTrue(consumed>used)
+        assertNotNull(LiveReadback.plan(foss,"🙂".repeat(2000),consumed))
+        assertNotNull(LiveReadback.plan(foss,"The task was cancelled.",consumed))
+    }
+
     @Test fun fossPrefersParagraphBoundariesAndOtherwiseKeepsSentencesWhole() {
         val first = "This is a paragraph without a full stop".repeat(30) + "\n\t\n"
         val second = "One complete finding. Another complete finding. ".repeat(20).trimEnd()

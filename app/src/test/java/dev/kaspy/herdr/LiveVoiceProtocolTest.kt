@@ -36,14 +36,29 @@ class LiveVoiceProtocolTest {
             """{"type":"session.started","session":{"id":"live_fixture","audio":{"format":{"type":"audio/pcmu","rate":8000}}}}"""))
     }
 
+    @Test fun approvalProgressUsesTheOriginalLiveDelegationAndCountsTheWireText() {
+        val eventId="pocket-progress-approval"
+        val delegationId="del_original"
+        val waiting=LucidVoiceLink.APPROVAL_PROGRESS
+        val wire=JSONObject(checkNotNull(LiveVoiceProtocol.progress(waiting,eventId,delegationId)))
+        assertEquals("session.commentary.append",wire.getString("type"))
+        assertEquals(delegationId,wire.getString("delegation_id"))
+        assertEquals(eventId,wire.getString("event_id"))
+        val text=wire.getString("content")
+        assertTrue(text.endsWith(waiting))
+        assertEquals(text.toByteArray(Charsets.UTF_8).size,LiveVoiceProtocol.approvalProgressBytes)
+        assertNull(LiveVoiceProtocol.progress(waiting,eventId,"invalid id"))
+        assertNull(LiveVoiceProtocol.progress("Checking files",eventId,delegationId))
+    }
+
     @Test fun progressAcknowledgementAndRecoverableFossWarningAreSeparate() {
         val id="pocket-progress-fixture"
-        val progress=JSONObject(checkNotNull(LiveVoiceProtocol.progress("The agent is waiting for approval in Lucid chat.",id)))
+        val progress=JSONObject(checkNotNull(LiveVoiceProtocol.progress("Checking files",id)))
         assertEquals("session.commentary.append",progress.getString("type"))
         assertFalse(progress.has("delegation_id"))
         assertEquals(id,progress.getString("event_id"))
         assertTrue(progress.getString("content").contains("task still running"))
-        assertTrue(progress.getString("content").contains("waiting for approval"))
+        assertTrue(progress.getString("content").contains("Checking files"))
         assertNull(LiveVoiceProtocol.progress(" ",id))
         assertNull(LiveVoiceProtocol.progress("Update","pocket-readback-fixture"))
         val ack=LiveVoiceProtocol.parse("""{"type":"session.commentary.appended","client_event_id":"$id"}""")

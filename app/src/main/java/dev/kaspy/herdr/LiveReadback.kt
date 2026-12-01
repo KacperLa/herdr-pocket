@@ -28,7 +28,13 @@ internal object LiveReadback {
         validText(text) && text.codePointCount(0, text.length) <= FOSS_APPEND_SCALARS &&
             text.toByteArray(Charsets.UTF_8).size <= FOSS_APPEND_UTF8
 
-    fun plan(profile: LiveVoiceProfile, text: String): List<String>? {
+    fun fossApprovalCost(consumed: Int, contentBytes: Int): Int? {
+        val next = consumed + contentBytes + 1
+        // Reserve a full readback frame, and therefore room for terminal notices too.
+        return next.takeIf { it <= FOSS_TOTAL_UTF8 - FOSS_APPEND_UTF8 - 1 }
+    }
+
+    fun plan(profile: LiveVoiceProfile, text: String, fossBytesUsed: Int = 0): List<String>? {
         if (!validText(text)) return null
         if (profile != LiveVoiceProfile.FOSS_LIVE) {
             // The provisioned endpoint owns its 500-token enforcement. Client-side
@@ -37,7 +43,8 @@ internal object LiveReadback {
             return listOf(text).takeIf { text.toByteArray(Charsets.UTF_8).size < LiveVoiceProtocol.MAX_MESSAGE }
         }
         val total = text.toByteArray(Charsets.UTF_8).size
-        if (total > FOSS_TOTAL_UTF8) return null
+        val remaining = FOSS_TOTAL_UTF8 - fossBytesUsed
+        if (total >= remaining) return null
         if (validFossAppend(text)) return listOf(text)
 
         val boundaries = passageBoundaries(text)
@@ -67,9 +74,9 @@ internal object LiveReadback {
                 parts.add(part)
                 start = end
             }
-            // FOSS-Live inserts a newline into the delegation result after each
-            // append; those separators count against later appends.
-            return parts.takeIf { total + (parts.size - 1) <= FOSS_TOTAL_UTF8 }
+            // FOSS-Live checks for one separator byte on each append, including
+            // the first, even though it only stores separators between appends.
+            return parts.takeIf { total + parts.size <= remaining }
         }
         // If very small paragraphs create too many frames, use fewer frames while
         // still only cutting at whole-sentence or paragraph boundaries.

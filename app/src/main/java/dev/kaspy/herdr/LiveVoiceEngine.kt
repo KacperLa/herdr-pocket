@@ -341,10 +341,10 @@ internal class LiveVoiceEngine(
         return pending.acknowledgement.complete(delivery)
     }
 
-    fun offerProgress(text:String) {
+    fun offerProgress(text:String,delegationId:String?) {
         if(profile!=LiveVoiceProfile.FOSS_LIVE || !ready.get() || closed.get() || finishing.get()) return
         val eventId=LiveVoiceProtocol.PROGRESS_EVENT_PREFIX+java.util.UUID.randomUUID()
-        val message=LiveVoiceProtocol.progress(text,eventId) ?: return
+        val message=LiveVoiceProtocol.progress(text,eventId,delegationId) ?: return
         // Log the attempt before the read thread can observe the ack.
         onDiagnostic(LiveDiagnostics.Event.PROGRESS_ATTEMPTED)
         if(runCatching {sendControl(message)}.isFailure)
