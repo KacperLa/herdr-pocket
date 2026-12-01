@@ -368,38 +368,51 @@ internal class PocketLiveVoice(
             var lastProgress=""
             var lastUpdate=0L
             var approvalBytesUsed=0
+            var stopNotice:Job?=null
             diagnostics.event(LiveDiagnostics.Event.DELEGATION_SUBMIT_ATTEMPTED)
             mayHaveSent=true
-            val completion=lucid.submit(draft) {progress ->
-                if(progress==LucidVoiceLink.STOP_REQUESTED) {
-                    scope.launch {
-                        if(lease===active && active.anchor.same(currentAnchor())) withContext(Dispatchers.IO) {
-                            val engine=active.engine ?: return@withContext
-                            try {engine.commentary(id,progress)}
-                            catch(cancelled:CancellationException) {throw cancelled}
-                            catch(_:Exception) {}
+            val completion=try {
+                lucid.submit(draft) {progress ->
+                    if(progress==LucidVoiceLink.STOPPING || progress==LucidVoiceLink.STOP_REQUESTED) {
+                        // Speak the acknowledgement before the outcome so the two lines do not overlap.
+                        val earlier=stopNotice
+                        stopNotice=scope.launch {
+                            earlier?.join()
+                            if(lease!==active || !active.anchor.same(currentAnchor())) return@launch
+                            val engine=active.engine ?: return@launch
+                            withContext(Dispatchers.IO) {
+                                try {engine.commentary(id,progress)}
+                                catch(cancelled:CancellationException) {throw cancelled}
+                                catch(_:Exception) {}
+                            }
+                        }
+                        return@submit
+                    }
+                    val now=System.nanoTime()
+                    if(active.profile==LiveVoiceProfile.FOSS_LIVE && progress!=lastProgress &&
+                        (lastUpdate==0L || now-lastUpdate>=2_000_000_000L || progress==LucidVoiceLink.APPROVAL_PROGRESS)) {
+                        val progressDelegation=if(progress==LucidVoiceLink.APPROVAL_PROGRESS) id else null
+                        if(progressDelegation!=null) {
+                            // Reserve before dispatch. Even an unconfirmed write may have reached Live.
+                            approvalBytesUsed=LiveReadback.fossApprovalCost(
+                                approvalBytesUsed,LiveVoiceProtocol.approvalProgressBytes) ?: return@submit
+                        }
+                        lastProgress=progress
+                        lastUpdate=now
+                        scope.launch {
+                            if(lease===active && active.anchor.same(currentAnchor())) withContext(Dispatchers.IO) {
+                                if(sharingProgress.get()) active.engine?.offerProgress(progress,progressDelegation)
+                            }
                         }
                     }
-                    return@submit
                 }
-                val now=System.nanoTime()
-                if(active.profile==LiveVoiceProfile.FOSS_LIVE && progress!=lastProgress &&
-                    (lastUpdate==0L || now-lastUpdate>=2_000_000_000L || progress==LucidVoiceLink.APPROVAL_PROGRESS)) {
-                    val progressDelegation=if(progress==LucidVoiceLink.APPROVAL_PROGRESS) id else null
-                    if(progressDelegation!=null) {
-                        // Reserve before dispatch. Even an unconfirmed write may have reached Live.
-                        approvalBytesUsed=LiveReadback.fossApprovalCost(
-                            approvalBytesUsed,LiveVoiceProtocol.approvalProgressBytes) ?: return@submit
-                    }
-                    lastProgress=progress
-                    lastUpdate=now
-                    scope.launch {
-                        if(lease===active && active.anchor.same(currentAnchor())) withContext(Dispatchers.IO) {
-                            if(sharingProgress.get()) active.engine?.offerProgress(progress,progressDelegation)
-                        }
-                    }
-                }
+            } catch(stopped:LucidVoiceLink.TurnStopped) {
+                sharingProgress.set(false)
+                stopNotice?.join()
+                reportTermination(active,id,afterToolRejection=false)
+                return
             }
+            stopNotice?.join()
             sharingProgress.set(false)
             if(completion==null || !lucid.isCurrent(completion)) {
                 diagnostics.event(LiveDiagnostics.Event.LUCID_REPLY_UNVERIFIED)
@@ -413,9 +426,6 @@ internal class PocketLiveVoice(
             }
             diagnostics.event(LiveDiagnostics.Event.LUCID_REPLY_VERIFIED)
             readBack(active,id,reply,approvalBytesUsed) {lucid.isCurrent(completion)}
-        } catch(stopped:LucidVoiceLink.TurnStopped) {
-            sharingProgress.set(false)
-            reportTermination(active,id,afterToolRejection=false)
         } catch(timeout:kotlinx.coroutines.TimeoutCancellationException) {
             diagnostics.event(LiveDiagnostics.Event.LUCID_TIMEOUT)
             say(active,id,if(mayHaveSent) "Lucid did not confirm the result. Check the chat before retrying."

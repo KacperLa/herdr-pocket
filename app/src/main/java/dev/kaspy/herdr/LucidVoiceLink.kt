@@ -18,6 +18,7 @@ internal class LucidVoiceLink(
 ) {
     companion object {
         const val APPROVAL_PROGRESS="The agent is waiting for approval in Lucid chat."
+        const val STOPPING="Stopping…"
         const val STOP_REQUESTED="Stop requested. Lucid hasn’t confirmed the cancellation."
     }
     class TurnStopped:CancellationException("Lucid stopped the voice turn")
@@ -93,10 +94,12 @@ internal class LucidVoiceLink(
         }
     }
 
-    /** A local Stop was queued for this verified turn. Cancellation is not announced until Lucid confirms it. */
+    /** A cancel for this verified turn was sent. [STOPPING] is spoken before the later outcome. */
     fun stopRequested(seq:Long) {
         val active=turn ?: return
-        if(seq>0 && active.user && active.seq==seq) active.stop.complete(Unit)
+        if(seq<=0 || !active.user || active.seq!=seq || active.stop.isCompleted) return
+        active.progress(STOPPING)
+        active.stop.complete(Unit)
     }
 
     private suspend fun awaitOutcome(active:Turn):Completion? {

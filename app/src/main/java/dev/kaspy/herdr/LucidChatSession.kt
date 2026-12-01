@@ -254,7 +254,7 @@ internal class LucidChatSession(
         if(send("cancelTurn",id,JSONObject().put("turnSeq",seq))) {
             notice=null
             pending[id]=LucidPendingRequest(LucidPendingKind.STOP)
-            // Queues the wait. The voice link announces cancellation only after Lucid confirms it.
+            // Voice says "Stopping…" now, then the confirmed or unconfirmed outcome.
             voiceLink.stopRequested(seq)
             scope.launch {
                 delay(10_000)

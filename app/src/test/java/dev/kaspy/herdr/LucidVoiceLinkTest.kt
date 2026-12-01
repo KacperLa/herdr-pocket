@@ -107,13 +107,15 @@ class LucidVoiceLinkTest {
         link.event(frame("user","id" to id,"text" to "Review this","seq" to 12L))
         link.stopRequested(11L)
         assertFalse(result.isCompleted)
+        assertTrue(progress.isEmpty())
         link.stopRequested(12L)
+        assertEquals(listOf(LucidVoiceLink.STOPPING),progress)
         assertFalse(result.isCompleted)
         link.event(frame("progress","title" to "Late progress"))
         link.event(frame("text","text" to "Late result"))
         link.event(frame("done","reason" to "end_turn"))
         assertEquals("Late result",result.await()?.text)
-        assertEquals(listOf("Late progress"),progress)
+        assertEquals(listOf(LucidVoiceLink.STOPPING,"Late progress"),progress)
     }
 
     @Test fun stopConfirmedWithinTheTimeoutCancelsTheVoiceTurn() = runBlocking {
@@ -130,13 +132,39 @@ class LucidVoiceLinkTest {
         link.event(frame("ack","id" to id,"ok" to true))
         link.event(frame("user","id" to id,"text" to "Review this","seq" to 12L))
         link.stopRequested(12L)
+        assertEquals(listOf(LucidVoiceLink.STOPPING),progress)
         assertFalse(result.isCompleted)
         link.event(frame("text","text" to "Unfinished reply"))
         link.event(frame("done","reason" to "cancelled"))
         link.event(frame("text","text" to "After cancel"))
         link.event(frame("progress","title" to "After cancel"))
         assertTrue(result.await())
+        assertEquals(listOf(LucidVoiceLink.STOPPING),progress)
+    }
+
+    @Test fun stopAcknowledgementIsImmediateAndPrecedesTheLaterOutcome() = runBlocking {
+        val clock=TurnClock()
+        val link=LucidVoiceLink()
+        val progress=mutableListOf<String>()
+        link.stopRequested(12L)
+        var id=""
+        link.bind("instance") {request,_ -> id=request;true}
+        val result=async(clock,start=CoroutineStart.UNDISPATCHED) {link.submit("Review this",progress::add)}
+        link.stopRequested(12L)
+        link.event(frame("ack","id" to id,"ok" to true))
+        link.stopRequested(12L)
         assertTrue(progress.isEmpty())
+        link.event(frame("user","id" to id,"text" to "Review this","seq" to 12L))
+        link.stopRequested(11L)
+        assertTrue(progress.isEmpty())
+        link.stopRequested(12L)
+        assertEquals(listOf(LucidVoiceLink.STOPPING),progress)
+        clock.advance(10_000)
+        assertEquals(listOf(LucidVoiceLink.STOPPING,LucidVoiceLink.STOP_REQUESTED),progress)
+        link.event(frame("text","text" to "Finished anyway."))
+        link.event(frame("done","reason" to "end_turn"))
+        assertEquals("Finished anyway.",result.await()?.text)
+        assertEquals(listOf(LucidVoiceLink.STOPPING,LucidVoiceLink.STOP_REQUESTED),progress)
     }
 
     @Test fun unconfirmedStopUsesHonestWordingAndKeepsALaterResult() = runBlocking {
@@ -149,12 +177,13 @@ class LucidVoiceLinkTest {
         link.event(frame("ack","id" to id,"ok" to true))
         link.event(frame("user","id" to id,"text" to "Review this","seq" to 12L))
         link.stopRequested(12L)
+        assertEquals(listOf(LucidVoiceLink.STOPPING),progress)
         assertFalse(result.isCompleted)
         clock.advance(9_999)
-        assertTrue(progress.isEmpty())
+        assertEquals(listOf(LucidVoiceLink.STOPPING),progress)
         assertFalse(result.isCompleted)
         clock.advance(1)
-        assertEquals(listOf(LucidVoiceLink.STOP_REQUESTED),progress)
+        assertEquals(listOf(LucidVoiceLink.STOPPING,LucidVoiceLink.STOP_REQUESTED),progress)
         assertFalse(result.isCompleted)
         link.event(frame("text","text" to "Finished anyway."))
         link.event(frame("done","reason" to "end_turn"))
