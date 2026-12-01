@@ -10,7 +10,7 @@ internal class LiveVoiceTranscript {
     data class Snapshot(val context:List<Line>,val request:String)
     private data class Fragment(val user:Boolean,val text:String,val start:Long,val end:Long)
     private val fragments=ArrayDeque<Fragment>()
-    private val ids=HashSet<String>()
+    private val ids=LinkedHashSet<String>()
     private var usedThrough=-1L
     private var lostInputThrough=-1L
     private var untimedFailure=false
@@ -43,12 +43,10 @@ internal class LiveVoiceTranscript {
     }
 
     private fun remember(id:String):Boolean {
-        if(id in ids) return false
-        if(ids.size>=8192) {
-            untimedFailure=true
-            return false
-        }
-        ids.add(id)
+        if(!ids.add(id)) return false
+        // Forget the oldest id once the set is full. A long call must keep accepting
+        // events; refusing them here used to fail every later request.
+        if(ids.size>8192) ids.remove(ids.first())
         return true
     }
 
@@ -57,10 +55,13 @@ internal class LiveVoiceTranscript {
         val prior=usedThrough
         if(offset==null || offset<=prior) return null
         usedThrough=offset
-        val failed=untimedFailure || lostInputThrough>prior
+        val windowStart=maxOf(0L,offset-90_000)
+        // Assistant lines share the buffer, so an evicted caller line only rejects this
+        // request when that speech can still fall inside the claim window.
+        val failed=untimedFailure || (lostInputThrough>prior && lostInputThrough>=windowStart)
         untimedFailure=false
         if(failed || fragments.any {it.user && it.start<offset && it.end>offset}) return null
-        val eligible=fragments.filter {it.end<=offset && it.start>=maxOf(0,offset-90_000)}
+        val eligible=fragments.filter {it.end<=offset && it.start>=windowStart}
         val fresh=eligible.filter {it.user && it.end>prior}
         if(fresh.isEmpty() || offset-fresh.last().end>45_000L ||
             fresh.any {it.start<prior} || fresh.sumOf {it.text.length}>12_000) return null

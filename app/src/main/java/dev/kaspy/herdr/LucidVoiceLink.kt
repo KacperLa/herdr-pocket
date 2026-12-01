@@ -5,7 +5,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.util.UUID
 
@@ -14,7 +16,10 @@ internal class LucidVoiceLink(
     private val confirmationTimeoutMs:Long=15_000,
     private val stopTimeoutMs:Long=10_000,
 ) {
-    companion object { const val APPROVAL_PROGRESS="The agent is waiting for approval in Lucid chat." }
+    companion object {
+        const val APPROVAL_PROGRESS="The agent is waiting for approval in Lucid chat."
+        const val STOP_REQUESTED="Stop requested. Lucid hasn’t confirmed the cancellation."
+    }
     class TurnStopped:CancellationException("Lucid stopped the voice turn")
     private class Turn(val id:String,val prompt:String,val epoch:Long,val progress:(String)->Unit) {
         var ack=false
@@ -25,6 +30,16 @@ internal class LucidVoiceLink(
         val pendingRejections=mutableMapOf<String,Set<String>>()
         var toolRejected=false
         val done=CompletableDeferred<Completion?>()
+        val finished=CompletableDeferred<Unit>()
+        val stop=CompletableDeferred<Unit>()
+        fun finish(result:Completion?) {
+            done.complete(result)
+            finished.complete(Unit)
+        }
+        fun cancel() {
+            done.completeExceptionally(TurnStopped())
+            finished.complete(Unit)
+        }
     }
 
     // A null text on a verified completion means a terminal turn after a rejected tool,
@@ -56,7 +71,7 @@ internal class LucidVoiceLink(
         epoch++
         turn?.let {
             it.confirmed.complete(false)
-            it.done.complete(null)
+            it.finish(null)
         }
         turn=null
     }
@@ -72,18 +87,28 @@ internal class LucidVoiceLink(
             if(!send(active.id,prompt)) return null
             if(!withTimeout(confirmationTimeoutMs) {active.confirmed.await()}) return null
             // Once confirmed, await the actual turn outcome (even while awaiting permission).
-            return active.done.await()?.takeIf(::isCurrent)
+            return awaitOutcome(active)?.takeIf(::isCurrent)
         } finally {
             if(turn===active) turn=null
         }
     }
 
-    /** The local Stop has already queued a cancel for this verified Lucid turn. */
+    /** A local Stop was queued for this verified turn. Cancellation is not announced until Lucid confirms it. */
     fun stopRequested(seq:Long) {
         val active=turn ?: return
-        if(seq>0 && active.user && active.seq==seq) {
-            active.done.completeExceptionally(TurnStopped())
+        if(seq>0 && active.user && active.seq==seq) active.stop.complete(Unit)
+    }
+
+    private suspend fun awaitOutcome(active:Turn):Completion? {
+        if(!active.finished.isCompleted && !active.stop.isCompleted) select {
+            active.finished.onAwait {}
+            active.stop.onAwait {}
         }
+        if(active.stop.isCompleted && !active.done.isCompleted) {
+            val confirmed=withTimeoutOrNull(stopTimeoutMs) {active.finished.await()}
+            if(confirmed==null && !active.done.isCompleted) active.progress(STOP_REQUESTED)
+        }
+        return active.done.await()
     }
 
     fun event(row:JSONObject) {
@@ -146,11 +171,11 @@ internal class LucidVoiceLink(
                 val reason=row.optString("reason")
                 when {
                     !active.ack || !active.user -> invalidate()
-                    reason=="cancelled" -> active.done.completeExceptionally(TurnStopped())
+                    reason=="cancelled" -> active.cancel()
                     reason=="end_turn" && active.reply.isNotBlank() ->
-                        active.done.complete(Completion(active.reply.toString(),active.epoch))
+                        active.finish(Completion(active.reply.toString(),active.epoch))
                     active.toolRejected && reason in setOf("end_turn","agent_error","refusal","max_tokens","max_turn_requests") ->
-                        active.done.complete(Completion(null,active.epoch))
+                        active.finish(Completion(null,active.epoch))
                     else -> invalidate()
                 }
             }

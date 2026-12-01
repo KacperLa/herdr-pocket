@@ -96,7 +96,27 @@ class LucidVoiceLinkTest {
         assertEquals(listOf(LucidVoiceLink.APPROVAL_PROGRESS),progress)
     }
 
-    @Test fun stopForTheMatchingVoiceTurnDoesNotWaitForLucidAndDropsLateResults() = runBlocking {
+    @Test fun stopForTheMatchingVoiceTurnKeepsTheReplyWhenLucidFinishesAnyway() = runBlocking {
+        val link=LucidVoiceLink()
+        var id=""
+        val progress=mutableListOf<String>()
+        link.bind("instance") {request,_ -> id=request;true}
+        val result=async(start=CoroutineStart.UNDISPATCHED) {link.submit("Review this",progress::add)}
+        link.event(frame("ack","id" to id,"ok" to true))
+        link.stopRequested(12L)
+        link.event(frame("user","id" to id,"text" to "Review this","seq" to 12L))
+        link.stopRequested(11L)
+        assertFalse(result.isCompleted)
+        link.stopRequested(12L)
+        assertFalse(result.isCompleted)
+        link.event(frame("progress","title" to "Late progress"))
+        link.event(frame("text","text" to "Late result"))
+        link.event(frame("done","reason" to "end_turn"))
+        assertEquals("Late result",result.await()?.text)
+        assertEquals(listOf("Late progress"),progress)
+    }
+
+    @Test fun stopConfirmedWithinTheTimeoutCancelsTheVoiceTurn() = runBlocking {
         val link=LucidVoiceLink()
         var id=""
         val progress=mutableListOf<String>()
@@ -108,16 +128,37 @@ class LucidVoiceLinkTest {
             } catch(_:LucidVoiceLink.TurnStopped) { true }
         }
         link.event(frame("ack","id" to id,"ok" to true))
-        link.stopRequested(12L)
         link.event(frame("user","id" to id,"text" to "Review this","seq" to 12L))
-        link.stopRequested(11L)
-        assertFalse(result.isCompleted)
         link.stopRequested(12L)
-        link.event(frame("progress","title" to "Late progress"))
-        link.event(frame("text","text" to "Late result"))
-        link.event(frame("done","reason" to "end_turn"))
+        assertFalse(result.isCompleted)
+        link.event(frame("text","text" to "Unfinished reply"))
+        link.event(frame("done","reason" to "cancelled"))
+        link.event(frame("text","text" to "After cancel"))
+        link.event(frame("progress","title" to "After cancel"))
         assertTrue(result.await())
         assertTrue(progress.isEmpty())
+    }
+
+    @Test fun unconfirmedStopUsesHonestWordingAndKeepsALaterResult() = runBlocking {
+        val clock=TurnClock()
+        val link=LucidVoiceLink()
+        var id=""
+        val progress=mutableListOf<String>()
+        link.bind("instance") {request,_ -> id=request;true}
+        val result=async(clock,start=CoroutineStart.UNDISPATCHED) {link.submit("Review this",progress::add)}
+        link.event(frame("ack","id" to id,"ok" to true))
+        link.event(frame("user","id" to id,"text" to "Review this","seq" to 12L))
+        link.stopRequested(12L)
+        assertFalse(result.isCompleted)
+        clock.advance(9_999)
+        assertTrue(progress.isEmpty())
+        assertFalse(result.isCompleted)
+        clock.advance(1)
+        assertEquals(listOf(LucidVoiceLink.STOP_REQUESTED),progress)
+        assertFalse(result.isCompleted)
+        link.event(frame("text","text" to "Finished anyway."))
+        link.event(frame("done","reason" to "end_turn"))
+        assertEquals("Finished anyway.",result.await()?.text)
     }
 
     @Test fun rejectingAToolKeepsTheTurnOpenUntilLucidReportsItsOutcome() = runBlocking {

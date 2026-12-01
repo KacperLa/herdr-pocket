@@ -371,6 +371,17 @@ internal class PocketLiveVoice(
             diagnostics.event(LiveDiagnostics.Event.DELEGATION_SUBMIT_ATTEMPTED)
             mayHaveSent=true
             val completion=lucid.submit(draft) {progress ->
+                if(progress==LucidVoiceLink.STOP_REQUESTED) {
+                    scope.launch {
+                        if(lease===active && active.anchor.same(currentAnchor())) withContext(Dispatchers.IO) {
+                            val engine=active.engine ?: return@withContext
+                            try {engine.commentary(id,progress)}
+                            catch(cancelled:CancellationException) {throw cancelled}
+                            catch(_:Exception) {}
+                        }
+                    }
+                    return@submit
+                }
                 val now=System.nanoTime()
                 if(active.profile==LiveVoiceProfile.FOSS_LIVE && progress!=lastProgress &&
                     (lastUpdate==0L || now-lastUpdate>=2_000_000_000L || progress==LucidVoiceLink.APPROVAL_PROGRESS)) {
