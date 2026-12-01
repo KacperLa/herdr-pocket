@@ -146,7 +146,7 @@ internal class LiveVoiceEngine(
                             continue
                         }
                         if(!completeReadback(event.clientEventId,LiveReadback.Delivery.REJECTED) &&
-                            !event.clientEventId.startsWith("pocket-readback-")) {
+                            !LiveVoiceProtocol.isAcknowledgedCommentary(event.clientEventId)) {
                             throw Setup("The endpoint rejected or interrupted the Live session. Check the service type, API key, and Live endpoint.")
                         }
                     }
@@ -322,10 +322,13 @@ internal class LiveVoiceEngine(
     suspend fun appendEndedAfterToolRejection(id:String):LiveReadback.Delivery =
         appendAcknowledgedCommentary(null) {eventId -> LiveVoiceProtocol.endedAfterToolRejection(id,eventId)}
 
+    suspend fun appendStopNotice(id:String,text:String):LiveReadback.Delivery =
+        appendAcknowledgedCommentary(null) {eventId -> LiveVoiceProtocol.stopNotice(id,text,eventId)}
+
     private suspend fun appendAcknowledgedCommentary(epoch:Long?,build:(String)->String?):LiveReadback.Delivery {
         fun interrupted()=(epoch!=null && epoch!=readbackEpoch()) || !ready.get() || closed.get() || finishing.get()
         if(interrupted()) return LiveReadback.Delivery.INTERRUPTED
-        val eventId="pocket-readback-"+java.util.UUID.randomUUID()
+        val eventId=LiveVoiceProtocol.ACKNOWLEDGED_COMMENTARY_PREFIX+java.util.UUID.randomUUID()
         val message=build(eventId) ?: return LiveReadback.Delivery.REJECTED
         val pending=PendingReadback(eventId,CompletableDeferred())
         if(!readbackPending.compareAndSet(null,pending)) return LiveReadback.Delivery.UNCONFIRMED

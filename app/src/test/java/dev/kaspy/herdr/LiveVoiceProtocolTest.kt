@@ -106,6 +106,26 @@ class LiveVoiceProtocolTest {
         assertEquals("Fresh result",reply.getString("content"))
     }
 
+    @Test fun stopNoticesUseTheAcknowledgedNonfatalCommandPath() {
+        val delegationId="del_original"
+        for((i,notice) in listOf(LucidVoiceLink.STOPPING,LucidVoiceLink.STOP_REQUESTED).withIndex()) {
+            val id=LiveVoiceProtocol.ACKNOWLEDGED_COMMENTARY_PREFIX+"stop-$i"
+            val sent=JSONObject(checkNotNull(LiveVoiceProtocol.stopNotice(delegationId,notice,id)))
+            assertEquals("session.commentary.append",sent.getString("type"))
+            assertEquals(delegationId,sent.getString("delegation_id"))
+            assertEquals(notice,sent.getString("content"))
+            assertEquals(id,sent.getString("event_id"))
+            assertEquals(LiveVoiceProtocol.Event.CommentaryAck(id),LiveVoiceProtocol.parse(
+                """{"type":"session.commentary.appended","client_event_id":"$id"}"""))
+            val rejected=LiveVoiceProtocol.parse(
+                """{"type":"error","error":{"client_event_id":"$id","code":"commentary_capacity"}}""")
+            assertEquals(LiveVoiceProtocol.Event.CommandError(id),rejected)
+            assertTrue(LiveVoiceProtocol.isAcknowledgedCommentary((rejected as LiveVoiceProtocol.Event.CommandError).clientEventId))
+        }
+        assertFalse(LiveVoiceProtocol.isAcknowledgedCommentary("pocket-unacknowledged"))
+        assertNull(LiveVoiceProtocol.stopNotice(delegationId,LucidVoiceLink.STOPPING,"pocket-unacknowledged"))
+    }
+
     @Test fun cancellationIsCommentaryForTheOriginalDelegation() {
         val wire=JSONObject(LiveVoiceProtocol.cancellation("del_original","pocket-readback-cancel"))
         assertEquals("session.commentary.append",wire.getString("type"))

@@ -28,7 +28,7 @@ internal object LiveReadback {
         validText(text) && text.codePointCount(0, text.length) <= FOSS_APPEND_SCALARS &&
             text.toByteArray(Charsets.UTF_8).size <= FOSS_APPEND_UTF8
 
-    fun fossApprovalCost(consumed: Int, contentBytes: Int): Int? {
+    fun fossNoticeCost(consumed: Int, contentBytes: Int): Int? {
         val next = consumed + contentBytes + 1
         // Reserve a full readback frame, and therefore room for terminal notices too.
         return next.takeIf { it <= FOSS_TOTAL_UTF8 - FOSS_APPEND_UTF8 - 1 }

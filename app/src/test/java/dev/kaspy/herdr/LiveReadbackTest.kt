@@ -28,7 +28,7 @@ class LiveReadbackTest {
 
     @Test fun fossReservesAcceptedApprovalCommentaryAndItsSeparatorBeforeReadback() {
         val contentBytes=LiveVoiceProtocol.approvalProgressBytes
-        val used=checkNotNull(LiveReadback.fossApprovalCost(0,contentBytes))
+        val used=checkNotNull(LiveReadback.fossNoticeCost(0,contentBytes))
         assertEquals(contentBytes+1,used)
 
         val first="🙂".repeat(1999)+"。"
@@ -39,10 +39,25 @@ class LiveReadbackTest {
         assertNotNull(LiveReadback.plan(foss,first+second+"x"))
 
         var consumed=used
-        while(true) consumed=LiveReadback.fossApprovalCost(consumed,contentBytes) ?: break
+        while(true) consumed=LiveReadback.fossNoticeCost(consumed,contentBytes) ?: break
         assertTrue(consumed>used)
         assertNotNull(LiveReadback.plan(foss,"🙂".repeat(2000),consumed))
         assertNotNull(LiveReadback.plan(foss,"The task was cancelled.",consumed))
+    }
+
+    @Test fun fossChargesBothStopNoticesAndAnApprovalAgainstTheSameReply() {
+        val texts=listOf(LucidVoiceLink.STOPPING,LucidVoiceLink.STOP_REQUESTED)
+        val approval=checkNotNull(LiveReadback.fossNoticeCost(0,LiveVoiceProtocol.approvalProgressBytes))
+        val used=texts.fold(approval) { alreadyUsed, text ->
+            checkNotNull(LiveReadback.fossNoticeCost(alreadyUsed,text.toByteArray(Charsets.UTF_8).size))
+        }
+        assertEquals(approval+texts.sumOf {it.toByteArray(Charsets.UTF_8).size+1},used)
+        val first="🙂".repeat(1999)+"。"
+        val secondBytes=LiveReadback.FOSS_TOTAL_UTF8-used-first.toByteArray(Charsets.UTF_8).size-2
+        val second="🙂".repeat((secondBytes-3)/4)+"x".repeat((secondBytes-3)%4)+"。"
+        assertEquals(listOf(first,second),LiveReadback.plan(foss,first+second,used))
+        assertNull(LiveReadback.plan(foss,first+second+"x",used))
+        assertNotNull(LiveReadback.plan(foss,first+second+"x",approval))
     }
 
     @Test fun fossPrefersParagraphBoundariesAndOtherwiseKeepsSentencesWhole() {
