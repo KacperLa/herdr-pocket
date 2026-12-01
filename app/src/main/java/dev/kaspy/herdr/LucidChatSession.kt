@@ -187,7 +187,10 @@ internal class LucidChatSession(
                                             .put("permissionId",row.optString("permissionId"))
                                     else row
                                     appendLucidHistory(history,historyRow)
-                                    if(history.size>250) history.removeAt(0)
+                                    if(history.size>250) {
+                                        history.removeAt(0)
+                                        historyTruncated=true
+                                    }
                                     while(history.count {it.optString("type")=="image"}>8) history.removeAt(history.indexOfFirst {it.optString("type")=="image"})
                                     if(followNow) follow(historyTruncated)
                                 }

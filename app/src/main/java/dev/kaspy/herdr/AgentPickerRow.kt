@@ -101,7 +101,8 @@ import androidx.compose.ui.unit.sp
     }
 
     var menuOpen by remember(session.address,enabled) { mutableStateOf(false) }
-    val canOpenMenu=agentCard && (onRename!=null || onTogglePin!=null)
+    val pinnedTerminalAction=onOpenTerminal.takeIf {pinnedTile}
+    val canOpenMenu=agentCard && (onRename!=null || onTogglePin!=null || pinnedTerminalAction!=null)
     val renameResource=R.string.agent_settings_edit_name
     val menuLabel=when {
         canOpenMenu -> stringResource(R.string.roster_agent_options)
@@ -181,6 +182,12 @@ import androidx.compose.ui.unit.sp
         }
       }
       PocketMenu(expanded=menuOpen && enabled && canOpenMenu,onDismissRequest={menuOpen=false}) {
+          pinnedTerminalAction?.let { action ->
+              DropdownMenuItem(
+                  text={Text(stringResource(R.string.roster_open_terminal))},
+                  onClick={menuOpen=false;action()},
+              )
+          }
           onTogglePin?.let { action ->
               DropdownMenuItem(
                   text={Text(stringResource(if(pinned) R.string.roster_agent_unpin else R.string.roster_agent_pin))},

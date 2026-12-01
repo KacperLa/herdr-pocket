@@ -73,6 +73,61 @@ class LiveVoiceSettingsUpgradeTest {
             liveVoiceConnectionStatus(relay,url,"",false,true))
     }
 
+    @Test fun taskSettingsAutosaveRejectsInvalidKeyAndKeepsUnchangedSettings() {
+        val url=LiveTaskComposer.endpoint("https://tasks.example/v1")
+        assertEquals(LiveTaskSettingsStatus.INVALID_URL,
+            liveTaskSettingsStatus(null,"mock-model","valid-key",false,false))
+        assertEquals(LiveTaskSettingsStatus.INVALID_MODEL,
+            liveTaskSettingsStatus(url,"bad model","valid-key",false,false))
+        assertEquals(LiveTaskSettingsStatus.MISSING_KEY,
+            liveTaskSettingsStatus(url,"mock-model","",false,false))
+        assertEquals(LiveTaskSettingsStatus.INVALID_KEY,
+            liveTaskSettingsStatus(url,"mock-model","Bearer bad key",true,true))
+        assertEquals(LiveTaskSettingsStatus.INVALID_KEY,
+            liveTaskSettingsStatus(url,"mock-model","line1\nline2",false,false))
+        assertEquals(LiveTaskSettingsStatus.UNCHANGED,
+            liveTaskSettingsStatus(url,"mock-model","",true,true))
+        assertEquals(LiveTaskSettingsStatus.READY,
+            liveTaskSettingsStatus(url,"next-model","",true,false))
+        assertEquals(LiveTaskSettingsStatus.READY,
+            liveTaskSettingsStatus(url,"mock-model","replacement-key",true,true))
+    }
+
+    @Test fun clearStoredSettingsRemovesLiveAndTaskKeysOnly() {
+        val kept=mapOf("unrelated" to 8,"host_key" to "keep")
+        val preferences=(kept+mapOf(
+            "live_profile" to "FOSS_LIVE",
+            "live_relay_endpoint" to "wss://voice.example/v1/live/sessions",
+            "live_bearer" to "fixture_live_key",
+            "live_task_endpoint" to "https://tasks.example/v1/chat/completions",
+            "live_task_model" to "mock-model",
+            "live_task_bearer" to "fixture_task_key",
+        )).toMutableMap()
+        val prefs=stub(SharedPreferences::class.java) { _,name,_ ->
+            when(name) {
+                "edit" -> {
+                    val remove=mutableSetOf<String>()
+                    stub(SharedPreferences.Editor::class.java) { editor,method,args ->
+                        when(method) {
+                            "remove" -> editor.also {remove.add(args[0] as String)}
+                            "commit" -> true.also {remove.forEach(preferences::remove)}
+                            else -> error("Unexpected editor operation: $method")
+                        }
+                    }
+                }
+                else -> error("Unexpected preference operation: $name")
+            }
+        }
+        assertTrue(PocketLiveVoice.clearStoredSettings(prefs))
+        assertEquals(kept,preferences)
+    }
+
+    @Test fun interimStopNoticesAreLimitedToFossLive() {
+        assertTrue(supportsLiveStopNotices(LiveVoiceProfile.FOSS_LIVE))
+        assertFalse(supportsLiveStopNotices(LiveVoiceProfile.GPT_LIVE))
+        assertFalse(supportsLiveStopNotices(LiveVoiceProfile.RELAY_TICKET))
+    }
+
     private fun <T:Any> stub(type:Class<T>,call:(Any,String,Array<out Any?>)->Any?):T =
         checkNotNull(type.cast(Proxy.newProxyInstance(type.classLoader,arrayOf(type)) { receiver,method,args ->
             call(receiver,method.name,args ?: emptyArray())

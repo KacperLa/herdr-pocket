@@ -51,7 +51,12 @@ internal object LiveTaskComposer {
         val choice=JSONObject(payload).getJSONArray("choices").getJSONObject(0)
         if(choice.optString("finish_reason")!="stop") return null
         val message=choice.getJSONObject("message")
-        if(!message.isNull("tool_calls") || !message.isNull("refusal")) return null
+        val toolCalls=message.opt("tool_calls")
+        if(toolCalls!=null && toolCalls!=JSONObject.NULL &&
+            (toolCalls !is JSONArray || toolCalls.length()!=0)) return null
+        val refusal=message.opt("refusal")
+        if(refusal!=null && refusal!=JSONObject.NULL &&
+            (refusal !is String || refusal.isNotBlank())) return null
         val result=JSONObject(message.getString("content"))
         if(result.length()!=1) return null
         (result.opt("task") as? String)?.takeIf(LucidVoicePrompt::valid)

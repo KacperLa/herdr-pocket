@@ -38,6 +38,22 @@ internal fun liveVoiceConnectionStatus(profile:LiveVoiceProfile,normalizedUrl:St
         LiveVoiceConnectionStatus.UNCHANGED else LiveVoiceConnectionStatus.READY
 }
 
+internal enum class LiveTaskSettingsStatus { INVALID_URL, INVALID_MODEL, MISSING_KEY, INVALID_KEY, UNCHANGED, READY }
+
+internal fun liveTaskSettingsStatus(
+    normalizedUrl:String?,model:String,key:String,hasSavedKey:Boolean,sameModel:Boolean,
+):LiveTaskSettingsStatus {
+    if(normalizedUrl==null) return LiveTaskSettingsStatus.INVALID_URL
+    if(!LiveTaskComposer.validModel(model)) return LiveTaskSettingsStatus.INVALID_MODEL
+    if(key.isEmpty() && !hasSavedKey) return LiveTaskSettingsStatus.MISSING_KEY
+    if(key.isNotEmpty() && !LiveVoiceProtocol.validBearer(key)) return LiveTaskSettingsStatus.INVALID_KEY
+    return if(key.isEmpty() && sameModel) LiveTaskSettingsStatus.UNCHANGED else LiveTaskSettingsStatus.READY
+}
+
+// GPT-Live accepts one commentary append per delegation, so interim stop notices
+// are sent only on FOSS-Live; terminal cancellation or reply still runs on all profiles.
+internal fun supportsLiveStopNotices(profile:LiveVoiceProfile)=profile==LiveVoiceProfile.FOSS_LIVE
+
 /** Main thread owns call leases. */
 internal class PocketLiveVoice(
     private val app:Context,private val prefs:SharedPreferences,private val scope:CoroutineScope,
@@ -105,20 +121,22 @@ internal class PocketLiveVoice(
     fun hasTaskKey(url:String?)=url!=null && url==taskEndpoint && prefs.contains("live_task_bearer")
 
     fun saveTaskSettings(url:String,model:String,key:String):Boolean {
-        val normalized=LiveTaskComposer.endpoint(url.trim()) ?: return false
-        if(!LiveTaskComposer.validModel(model) || key.isEmpty() &&
-            (!hasTaskKey(normalized) || model==taskModel)) return false
+        val normalized=LiveTaskComposer.endpoint(url.trim())
+        val trimmedModel=model.trim()
+        if(liveTaskSettingsStatus(normalized,trimmedModel,key,hasTaskKey(normalized),trimmedModel==taskModel)
+            !=LiveTaskSettingsStatus.READY) return false
+        val target=checkNotNull(normalized)
         val record=if(key.isEmpty()) prefs.getString("live_task_bearer",null)
-            else LiveSecretStore.seal(taskScope(normalized),key)
+            else LiveSecretStore.seal(taskScope(target),key)
         if(record==null) {notice="Pocket couldn’t securely store the task API key.";return false}
-        if(!prefs.edit().putString("live_task_endpoint",normalized).putString("live_task_model",model)
+        if(!prefs.edit().putString("live_task_endpoint",target).putString("live_task_model",trimmedModel)
                 .putString("live_task_bearer",record).commit()) {
             notice="Could not save task API settings."
             return false
         }
         stop()
-        taskEndpoint=normalized
-        taskModel=model
+        taskEndpoint=target
+        taskModel=trimmedModel
         return true
     }
 
@@ -159,12 +177,18 @@ internal class PocketLiveVoice(
         return true
     }
 
-    fun clearConfiguration() {
+    fun clearConfiguration():Boolean {
         stop()
-        prefs.edit().remove("live_profile").remove("live_relay_endpoint").remove("live_bearer")
-            .commit()
+        if(!clearStoredSettings(prefs)) {
+            notice="Could not remove Live Voice settings."
+            return false
+        }
         profile=LiveVoiceProfile.RELAY_TICKET
         endpoint=null
+        taskEndpoint=null
+        taskModel=""
+        testTrace.clear()
+        return true
     }
 
     fun routeIdentity()=currentAnchor()?.route
@@ -374,11 +398,10 @@ internal class PocketLiveVoice(
             val completion=try {
                 lucid.submit(draft) {progress ->
                     if(progress==LucidVoiceLink.STOPPING || progress==LucidVoiceLink.STOP_REQUESTED) {
-                        if(active.profile==LiveVoiceProfile.FOSS_LIVE) {
-                            // Reserve before dispatch: even an unconfirmed notice may have reached Live.
-                            noticeBytesUsed=LiveReadback.fossNoticeCost(
-                                noticeBytesUsed,progress.toByteArray(Charsets.UTF_8).size) ?: return@submit
-                        }
+                        if(!supportsLiveStopNotices(active.profile)) return@submit
+                        // Reserve before dispatch: even an unconfirmed notice may have reached Live.
+                        noticeBytesUsed=LiveReadback.fossNoticeCost(
+                            noticeBytesUsed,progress.toByteArray(Charsets.UTF_8).size) ?: return@submit
                         // Send in order. A Live acknowledgment is not a playback receipt.
                         val earlier=stopNotice
                         stopNotice=scope.launch {
@@ -560,6 +583,12 @@ internal class PocketLiveVoice(
             storedProfile:LiveVoiceProfile,storedEndpoint:String?,
         )=candidateProfile!=LiveVoiceProfile.RELAY_TICKET && candidateProfile==storedProfile &&
             candidateEndpoint!=null && candidateEndpoint==storedEndpoint
+
+        internal fun clearStoredSettings(prefs:SharedPreferences):Boolean =
+            prefs.edit()
+                .remove("live_profile").remove("live_relay_endpoint").remove("live_bearer")
+                .remove("live_task_endpoint").remove("live_task_model").remove("live_task_bearer")
+                .commit()
 
         // Delete obsolete settings on upgrade. The Live Voice credential and
         // the Android Keystore key that protects it are not part of this cleanup.

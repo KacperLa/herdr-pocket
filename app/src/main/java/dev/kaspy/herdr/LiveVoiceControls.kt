@@ -77,8 +77,9 @@ internal fun LiveVoiceCallBar(voice:PocketLiveVoice,avatarScope:AgentAvatarScope
                     val labelMax=(maxWidth-26.dp).coerceAtLeast(0.dp)
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
                         horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                        Text(status,modifier=Modifier.widthIn(max=labelMax),style=MaterialTheme.typography.labelLarge,
-                            maxLines=1,overflow=TextOverflow.Ellipsis)
+                        Text(status,modifier=Modifier.widthIn(max=labelMax)
+                            .semantics {liveRegion=LiveRegionMode.Polite},
+                            style=MaterialTheme.typography.labelLarge,maxLines=1,overflow=TextOverflow.Ellipsis)
                         LiveVoiceLevel(if(active) voice.level else 0f,Modifier.weight(1f))
                     }
                 }

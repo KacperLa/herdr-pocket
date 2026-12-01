@@ -136,7 +136,8 @@ internal fun LiveVoiceServiceSettings(voice:PocketLiveVoice) {
         else -> "Connection changes save when you finish editing."
     })
     Text("The call button starts Live Voice immediately. Calls send microphone audio and verified Lucid replies to your configured service and can continue while the screen is locked. Tool approvals stay in Lucid chat.")
-    LiveTaskServiceSettings(voice)
+    var taskClearRevision by remember(voice) {mutableStateOf(0)}
+    LiveTaskServiceSettings(voice,taskClearRevision)
     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
         Switch(checked=voice.detailedDiagnostics,onCheckedChange=voice::setTestTraceCapture,
             enabled=voice.phase==LiveVoiceUiPhase.IDLE,modifier=Modifier.semantics {
@@ -164,30 +165,34 @@ internal fun LiveVoiceServiceSettings(voice:PocketLiveVoice) {
             }},
             dismissButton={TextButton(onClick={diagnosticReport=null}) {Text("Close")}})
     }
-    if(voice.endpoint!=null) TextButton(onClick={
-        endpoint=""
-        profile=LiveVoiceProfile.RELAY_TICKET
-        key.clearText()
-        urlEdited=false
-        voice.clearConfiguration()
+    if(voice.endpoint!=null || voice.taskEndpoint!=null) TextButton(onClick={
+        if(voice.clearConfiguration()) {
+            endpoint=""
+            profile=LiveVoiceProfile.RELAY_TICKET
+            key.clearText()
+            urlEdited=false
+            taskClearRevision++
+        }
     }) {Text("Remove Live Voice settings and keys")}
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LiveTaskServiceSettings(voice:PocketLiveVoice) {
+private fun LiveTaskServiceSettings(voice:PocketLiveVoice,clearRevision:Int) {
     val focus=LocalFocusManager.current
-    var url by remember(voice) {mutableStateOf(voice.taskEndpoint.orEmpty())}
-    var model by remember(voice) {mutableStateOf(voice.taskModel)}
-    val key=remember(voice) {TextFieldState()}
-    var edited by remember(voice) {mutableStateOf(false)}
+    var url by remember(voice,clearRevision) {mutableStateOf(voice.taskEndpoint.orEmpty())}
+    var model by remember(voice,clearRevision) {mutableStateOf(voice.taskModel)}
+    val key=remember(voice,clearRevision) {TextFieldState()}
+    var edited by remember(voice,clearRevision) {mutableStateOf(false)}
     val endpoint=LiveTaskComposer.endpoint(url.trim())
     val saved=voice.hasTaskKey(endpoint)
     val mask=saved && key.text.isEmpty()
     val entered=key.text.toString().trim()
+    val trimmedModel=model.trim()
+    val status=liveTaskSettingsStatus(endpoint,trimmedModel,entered,saved,trimmedModel==voice.taskModel)
     val showErrors=edited || voice.taskEndpoint!=null
     val urlError=if(showErrors && endpoint==null) "Enter an HTTPS Chat Completions URL." else null
-    val modelError=if(showErrors && !LiveTaskComposer.validModel(model.trim())) "Enter the exact model ID from your provider." else null
+    val modelError=if(showErrors && !LiveTaskComposer.validModel(trimmedModel)) "Enter the exact model ID from your provider." else null
     val keyError=when {
         entered.isNotEmpty() && !LiveVoiceProtocol.validBearer(entered) -> "Use an API key without spaces or line breaks."
         endpoint!=null && !saved && entered.isEmpty() -> "Enter an API key for this URL."
@@ -238,8 +243,13 @@ private fun LiveTaskServiceSettings(voice:PocketLiveVoice) {
         keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password,imeAction=ImeAction.Done),
         onKeyboardAction={focus.clearFocus();save()},
         inputTransformation=InputTransformation.maxLength(2048),textObfuscationMode=TextObfuscationMode.Hidden)
-    Text(if(mask && model.trim()==voice.taskModel) "Task service saved."
-        else "Valid settings save when you finish editing.")
+    Text(when {
+        status==LiveTaskSettingsStatus.UNCHANGED -> "Task service saved."
+        (urlError!=null || modelError!=null || keyError!=null) && voice.taskEndpoint!=null ->
+            "Your last saved task service is unchanged."
+        urlError!=null || modelError!=null || keyError!=null -> "Changes aren’t saved yet."
+        else -> "Valid settings save when you finish editing."
+    })
     if(voice.taskEndpoint!=null) TextButton(onClick={
         key.clearText()
         url=""

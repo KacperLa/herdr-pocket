@@ -45,6 +45,11 @@ internal enum class AgentRosterView(val label:Int) {
     SPACES(R.string.agent_roster_spaces),
 }
 
+/** Available single-line label width inside one roster tab, keeping clearance inside the selected border. */
+internal fun agentRosterTabLabelBudget(
+    maxWidthPx:Int,tabGapPx:Int,tabInsetPx:Int,selectedBorderPx:Int,labelInsetPx:Int,
+):Int = (maxWidthPx-tabGapPx)/2-2*tabInsetPx-2*selectedBorderPx-2*labelInsetPx
+
 /** Both tabs use icons if either localized label cannot fit on one line. */
 @Composable internal fun AgentRosterViewSwitch(
     view:AgentRosterView,
@@ -66,9 +71,16 @@ internal enum class AgentRosterView(val label:Int) {
             val measure=rememberTextMeasurer()
             val tabGap=2.dp
             val tabInset=3.dp
+            val selectedBorder=2.dp
             val labelInset=4.dp
             val labelBudget=with(LocalDensity.current) {
-                (constraints.maxWidth-tabGap.roundToPx())/2-2*tabInset.roundToPx()-2*labelInset.roundToPx()
+                agentRosterTabLabelBudget(
+                    maxWidthPx=constraints.maxWidth,
+                    tabGapPx=tabGap.roundToPx(),
+                    tabInsetPx=tabInset.roundToPx(),
+                    selectedBorderPx=selectedBorder.roundToPx(),
+                    labelInsetPx=labelInset.roundToPx(),
+                )
             }
             val compact=maxOf(
                 measure.measure(agentsLabel,style=labelStyle,softWrap=false,maxLines=1).size.width,
@@ -94,7 +106,7 @@ internal enum class AgentRosterView(val label:Int) {
                         Box(
                             Modifier.fillMaxWidth().heightIn(min=42.dp)
                                 .background(if(selected) PocketSelected else PocketBlack,CircleShape)
-                                .then(if(selected) Modifier.border(2.dp,PocketInk,CircleShape) else Modifier)
+                                .then(if(selected) Modifier.border(selectedBorder,PocketInk,CircleShape) else Modifier)
                                 .padding(horizontal=labelInset,vertical=4.dp),
                             contentAlignment=Alignment.Center,
                         ) {

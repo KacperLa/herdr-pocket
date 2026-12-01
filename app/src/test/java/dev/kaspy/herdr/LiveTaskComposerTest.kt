@@ -90,6 +90,34 @@ class LiveTaskComposerTest {
         assertTrue(redirect.disconnected)
     }
 
+    @Test fun acceptsEmptyToolCallsOrBlankRefusalAndRejectsPopulatedOnes() {
+        fun messageResponse(extra:JSONObject.()->Unit)=JSONObject().put("choices",JSONArray().put(
+            JSONObject().put("finish_reason","stop").put("message",JSONObject()
+                .put("content",JSONObject().put("task","Check the build.").toString())
+                .apply(extra)))).toString()
+
+        assertEquals("Check the build.",LiveTaskComposer.parse(messageResponse {
+            put("tool_calls",JSONArray())
+            put("refusal","")
+        }))
+        assertEquals("Check the build.",LiveTaskComposer.parse(messageResponse {
+            put("tool_calls",JSONObject.NULL)
+            put("refusal","   ")
+        }))
+        assertNull(LiveTaskComposer.parse(messageResponse {
+            put("tool_calls",JSONArray().put(JSONObject().put("id","call_1")))
+        }))
+        assertNull(LiveTaskComposer.parse(messageResponse {
+            put("tool_calls","unexpected")
+        }))
+        assertNull(LiveTaskComposer.parse(messageResponse {
+            put("refusal","Cannot comply")
+        }))
+        assertNull(LiveTaskComposer.parse(messageResponse {
+            put("refusal",true)
+        }))
+    }
+
     @Test fun taskComposerRecordsActualRequestResponseAndParseOutcome() {
         val trace=LiveTestTrace().apply {setEnabled(true);protect("mock-secret-key")}
         val http=FakeChat(200,response("Check the selected build"))

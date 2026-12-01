@@ -323,7 +323,8 @@ internal class LiveVoiceEngine(
         appendAcknowledgedCommentary(null) {eventId -> LiveVoiceProtocol.endedAfterToolRejection(id,eventId)}
 
     suspend fun appendStopNotice(id:String,text:String):LiveReadback.Delivery =
-        appendAcknowledgedCommentary(null) {eventId -> LiveVoiceProtocol.stopNotice(id,text,eventId)}
+        if(!supportsLiveStopNotices(profile)) LiveReadback.Delivery.REJECTED
+        else appendAcknowledgedCommentary(null) {eventId -> LiveVoiceProtocol.stopNotice(id,text,eventId)}
 
     private suspend fun appendAcknowledgedCommentary(epoch:Long?,build:(String)->String?):LiveReadback.Delivery {
         fun interrupted()=(epoch!=null && epoch!=readbackEpoch()) || !ready.get() || closed.get() || finishing.get()
