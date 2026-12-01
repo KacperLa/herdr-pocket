@@ -21,9 +21,14 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
 /** Narrow RFC 6455 text client; no redirects, extensions, cookies, persistence, or certificate override. */
-internal class LiveVoiceSocket:AutoCloseable {
+internal class LiveVoiceSocket(
+    private val pingIntervalMs:Long=20_000,
+    private val sessionReadTimeoutMs:Int=120_000,
+):AutoCloseable {
+    init { require(pingIntervalMs>0 && pingIntervalMs<sessionReadTimeoutMs) }
     private val closed=AtomicBoolean()
     private val transport=AtomicReference<Socket?>()
+    private val heartbeat=AtomicReference<Thread?>()
     private val random=SecureRandom()
     private var input:InputStream?=null
     private var output:OutputStream?=null
@@ -58,7 +63,24 @@ internal class LiveVoiceSocket:AutoCloseable {
         } catch(error:Exception) {close();throw error}
     }
 
-    fun allowSessionIdle() {transport.get()?.soTimeout=120_000}
+    fun startSessionHeartbeat() {
+        val socket=transport.get() ?: return
+        socket.soTimeout=sessionReadTimeoutMs
+        // Control frames keep quiet sessions alive without changing the Live API.
+        val worker=Thread({
+            try {
+                while(!closed.get()) {
+                    Thread.sleep(pingIntervalMs)
+                    if(!closed.get()) send(9,ByteArray(0))
+                }
+            } catch(_:InterruptedException) {
+                Thread.currentThread().interrupt()
+            } catch(_:IOException) {
+                close()
+            }
+        },"pocket-live-heartbeat").apply {isDaemon=true}
+        if(heartbeat.compareAndSet(null,worker) && !closed.get()) worker.start()
+    }
 
     fun text(value:String)=send(1,value.toByteArray(Charsets.UTF_8))
     fun textFrame(frame:()->String?) {
@@ -102,6 +124,7 @@ internal class LiveVoiceSocket:AutoCloseable {
 
     override fun close() {
         closed.set(true)
+        heartbeat.getAndSet(null)?.let {if(it!==Thread.currentThread()) it.interrupt()}
         transport.getAndSet(null)?.let {runCatching {it.close()}}
     }
 

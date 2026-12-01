@@ -1050,10 +1050,12 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     internal val rosterPins:Set<String> get() =
         agentPinRevision.let { currentPinScope()?.let(agentPins::values).orEmpty() }
 
-    internal fun isAgentPinned(session:CoreSession):Boolean = session.isAgent && session.address in rosterPins
+    internal fun isAgentPinned(session:CoreSession):Boolean =
+        session.isRosterAgent(lucidDirectory,rosterHerdrSession) && session.address in rosterPins
 
     internal fun canPinAgent(session:CoreSession):Boolean {
-        if(!session.isAgent || session.state!="live" || !AgentPins.validAddress(session.address) ||
+        if(!session.isRosterAgent(lucidDirectory,rosterHerdrSession) || session.state!="live" ||
+            !AgentPins.validAddress(session.address) ||
             currentPinScope()==null) return false
         val exactRoster=showAgentSwitcher && !switchBusy && switchSessions.any {it===session} &&
             (showSessionPicker || canSwitchAgents && displayedPty!=null && ssh.terminalIdentity()===displayedPty)

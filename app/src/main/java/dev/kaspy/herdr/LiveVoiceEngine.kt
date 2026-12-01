@@ -10,7 +10,9 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.EOFException
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -30,6 +32,7 @@ internal class LiveVoiceEngine(
     private val onDiagnostic:(LiveDiagnostics.Event)->Unit={},
     private val onOutputs:(LiveVoiceOutputs)->Unit={},
     private val onWarning:(LiveVoiceProtocol.VoiceFault)->Unit={},
+    private val trace:LiveTestTrace?=null,
 ):AutoCloseable {
     private val key=AtomicReference<String?>(bearer)
     private val started=AtomicBoolean()
@@ -43,7 +46,13 @@ internal class LiveVoiceEngine(
     private val socket=LiveVoiceSocket()
     private val chunks=LiveAudioQueue()
     private val audioGate=Any()
-    private val audioRoute=LiveVoiceAudioRoute(context,audioGate,onOutputs)
+    private var actualOutputId:Int?=null // Serialized by audioGate.
+    private val audioRoute=LiveVoiceAudioRoute(context,audioGate) {outputs ->
+        if(ready.get() && !closed.get() && !finishing.get() && outputs.activeId!=actualOutputId)
+            onDiagnostic(LiveDiagnostics.Event.LIVE_OUTPUT_CHANGED)
+        actualOutputId=outputs.activeId
+        onOutputs(outputs)
+    }
     private val micGate=LiveVoiceMicGate()
     private val capture=AtomicReference<AudioRecord?>()
     private val playback=AtomicReference<AudioTrack?>()
@@ -58,14 +67,20 @@ internal class LiveVoiceEngine(
         reader.set(worker("pocket-live-socket",::receive))
     }
 
+    private fun sendControl(message:String) {
+        trace?.outbound(message)
+        socket.text(message)
+    }
+
     private fun receive() {
         try {
             val address=LiveVoiceProtocol.endpoint(endpoint) ?: throw Setup("Enter a valid secure Live WebSocket URL.")
             val token=key.getAndSet(null)?.takeIf {LiveVoiceProtocol.validCredential(profile,it)} ?: throw Setup("Check the Live Voice credential in Settings.")
             if(closed.get()) return
             socket.connect(address,token)
-            socket.text(LiveVoiceProtocol.start(profile))
+            sendControl(LiveVoiceProtocol.start(profile))
             var sessionStarted=false
+            var lastPlaybackPressure:Long?=null
             val initialDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(20)
             while(!closed.get()) {
                 if(!sessionStarted && System.nanoTime()>initialDeadline) throw Setup("The Live endpoint did not start a session.")
@@ -73,6 +88,7 @@ internal class LiveVoiceEngine(
                     onDiagnostic(LiveDiagnostics.Event.LIVE_TRANSPORT_ENDED)
                     throw IOException()
                 }
+                trace?.inbound(message)
                 when(val event=LiveVoiceProtocol.parse(message)) {
                     LiveVoiceProtocol.Event.Started -> {
                         if(sessionStarted) throw IOException()
@@ -82,7 +98,7 @@ internal class LiveVoiceEngine(
                             audioRoute.start()
                             ready.set(true)
                         }
-                        socket.allowSessionIdle()
+                        socket.startSessionHeartbeat()
                         update(LiveVoiceState.LISTENING)
                         if(!closed.get()) {
                             player.set(worker("pocket-live-playback",::play))
@@ -91,9 +107,20 @@ internal class LiveVoiceEngine(
                     }
                     is LiveVoiceProtocol.Event.Audio -> {
                         if(finishing.get()) event.bytes.fill(0)
-                        else if(!sessionStarted || !synchronized(audioGate) {
-                            chunks.offer(event)
-                        }) throw IOException()
+                        else {
+                            if(!sessionStarted) {
+                                event.bytes.fill(0)
+                                throw Setup("The Live endpoint sent audio before starting the session.")
+                            }
+                            val queued=synchronized(audioGate) {chunks.offer(event)}
+                            if(queued==LiveAudioQueue.Offer.DROPPED_OLDEST) {
+                                val now=System.nanoTime()
+                                if(lastPlaybackPressure?.let {now-it<TimeUnit.SECONDS.toNanos(3)}!=true) {
+                                    lastPlaybackPressure=now
+                                    onDiagnostic(LiveDiagnostics.Event.LIVE_PLAYBACK_BACKPRESSURE)
+                                }
+                            }
+                        }
                     }
                     is LiveVoiceProtocol.Event.ClearAudio -> if(sessionStarted) clearPlayback(event.epoch)
                     LiveVoiceProtocol.Event.Closed -> {
@@ -101,12 +128,15 @@ internal class LiveVoiceEngine(
                         return
                     }
                     is LiveVoiceProtocol.Event.ProgressAck ->
-                        if(event.clientEventId.startsWith(LiveVoiceProtocol.PROGRESS_EVENT_PREFIX))
-                            onDiagnostic(LiveDiagnostics.Event.PROGRESS_ACCEPTED)
+                        onDiagnostic(LiveDiagnostics.Event.PROGRESS_ACCEPTED)
                     is LiveVoiceProtocol.Event.OperationFault -> {
                         if(!event.fault.recoverable(profile,sessionStarted))
                             throw Setup("The Live endpoint reported a voice error.")
-                        if(!finishing.get()) onWarning(event.fault)
+                        if(!finishing.get()) {
+                            if(event.fault in listOf(LiveVoiceProtocol.VoiceFault.TRANSCRIPTION,
+                                    LiveVoiceProtocol.VoiceFault.TRANSCRIPTION_SCHEMA)) onEvent(event)
+                            onWarning(event.fault)
+                        }
                     }
                     is LiveVoiceProtocol.Event.CommentaryAck ->
                         completeReadback(event.clientEventId,LiveReadback.Delivery.ACCEPTED)
@@ -116,12 +146,13 @@ internal class LiveVoiceEngine(
                             continue
                         }
                         if(!completeReadback(event.clientEventId,LiveReadback.Delivery.REJECTED) &&
-                            !event.clientEventId.startsWith("pocket-readback-")) {
+                            !LiveVoiceProtocol.isAcknowledgedCommentary(event.clientEventId)) {
                             throw Setup("The endpoint rejected or interrupted the Live session. Check the service type, API key, and Live endpoint.")
                         }
                     }
                     LiveVoiceProtocol.Event.Error -> throw Setup("The endpoint rejected or interrupted the Live session. Check the service type, API key, and Live endpoint.")
-                    is LiveVoiceProtocol.Event.InputTranscript, is LiveVoiceProtocol.Event.InputCommit,
+                    is LiveVoiceProtocol.Event.InputTranscript, is LiveVoiceProtocol.Event.OutputTranscript,
+                    is LiveVoiceProtocol.Event.MissingInput,
                     is LiveVoiceProtocol.Event.Delegation ->
                         if(sessionStarted && !finishing.get()) onEvent(event)
                     LiveVoiceProtocol.Event.Ignore -> Unit
@@ -130,8 +161,13 @@ internal class LiveVoiceEngine(
         } catch(error:Setup) {
             if(!closed.get() && !finishing.get()) onDiagnostic(LiveDiagnostics.Event.LIVE_PROTOCOL_FAILURE)
             fail(error.message.orEmpty())
-        } catch(_:Exception) {
-            if(!closed.get() && !finishing.get()) onDiagnostic(LiveDiagnostics.Event.LIVE_SOCKET_FAILURE)
+        } catch(error:Exception) {
+            if(!closed.get() && !finishing.get()) onDiagnostic(when(error) {
+                is SocketTimeoutException -> LiveDiagnostics.Event.LIVE_SOCKET_TIMEOUT
+                is EOFException -> LiveDiagnostics.Event.LIVE_SOCKET_EOF
+                is IOException -> LiveDiagnostics.Event.LIVE_SOCKET_FAILURE
+                else -> LiveDiagnostics.Event.LIVE_RECEIVE_FAILURE
+            })
             fail("The Live voice connection ended. Check the endpoint and network, then try again.")
         } finally { close() }
     }
@@ -174,6 +210,7 @@ internal class LiveVoiceEngine(
                         else {
                             val allowed=micGate.allowsAudio(micSnapshot)
                             if(!playing.get()) onLevel(if(allowed) level(data,pcm) else 0f)
+                            trace?.audio(true,pcm)
                             LiveVoiceProtocol.audio(if(allowed) data else silence,pcm)
                         }
                     }
@@ -275,16 +312,30 @@ internal class LiveVoiceEngine(
 
     fun readbackEpoch():Long=readbackGeneration.get()
 
-    suspend fun appendReadback(id:String,text:String,epoch:Long):LiveReadback.Delivery {
-        if(epoch!=readbackEpoch() || !ready.get() || closed.get() || finishing.get())
-            return LiveReadback.Delivery.INTERRUPTED
-        val eventId="pocket-readback-"+java.util.UUID.randomUUID()
-        val message=LiveVoiceProtocol.readback(profile,id,text,eventId) ?: return LiveReadback.Delivery.REJECTED
+    suspend fun appendReadback(id:String,text:String,epoch:Long):LiveReadback.Delivery =
+        appendAcknowledgedCommentary(epoch) {eventId -> LiveVoiceProtocol.readback(profile,id,text,eventId)}
+
+    // A cancellation is a terminal task update, not playback. Report it even after a barge-in.
+    suspend fun appendCancellation(id:String):LiveReadback.Delivery =
+        appendAcknowledgedCommentary(null) {eventId -> LiveVoiceProtocol.cancellation(id,eventId)}
+
+    suspend fun appendEndedAfterToolRejection(id:String):LiveReadback.Delivery =
+        appendAcknowledgedCommentary(null) {eventId -> LiveVoiceProtocol.endedAfterToolRejection(id,eventId)}
+
+    suspend fun appendStopNotice(id:String,text:String):LiveReadback.Delivery =
+        if(!supportsLiveStopNotices(profile)) LiveReadback.Delivery.REJECTED
+        else appendAcknowledgedCommentary(null) {eventId -> LiveVoiceProtocol.stopNotice(id,text,eventId)}
+
+    private suspend fun appendAcknowledgedCommentary(epoch:Long?,build:(String)->String?):LiveReadback.Delivery {
+        fun interrupted()=(epoch!=null && epoch!=readbackEpoch()) || !ready.get() || closed.get() || finishing.get()
+        if(interrupted()) return LiveReadback.Delivery.INTERRUPTED
+        val eventId=LiveVoiceProtocol.ACKNOWLEDGED_COMMENTARY_PREFIX+java.util.UUID.randomUUID()
+        val message=build(eventId) ?: return LiveReadback.Delivery.REJECTED
         val pending=PendingReadback(eventId,CompletableDeferred())
         if(!readbackPending.compareAndSet(null,pending)) return LiveReadback.Delivery.UNCONFIRMED
         try {
-            if(epoch!=readbackEpoch() || closed.get() || finishing.get()) return LiveReadback.Delivery.INTERRUPTED
-            if(runCatching {socket.text(message)}.isFailure) return LiveReadback.Delivery.UNCONFIRMED
+            if(interrupted()) return LiveReadback.Delivery.INTERRUPTED
+            if(runCatching {sendControl(message)}.isFailure) return LiveReadback.Delivery.UNCONFIRMED
             return withTimeoutOrNull(5_000) {pending.acknowledgement.await()} ?: LiveReadback.Delivery.UNCONFIRMED
         } finally {readbackPending.compareAndSet(pending,null)}
     }
@@ -294,24 +345,28 @@ internal class LiveVoiceEngine(
         return pending.acknowledgement.complete(delivery)
     }
 
-    fun offerProgress(id:String,text:String) {
+    fun offerProgress(text:String,delegationId:String?) {
         if(profile!=LiveVoiceProfile.FOSS_LIVE || !ready.get() || closed.get() || finishing.get()) return
         val eventId=LiveVoiceProtocol.PROGRESS_EVENT_PREFIX+java.util.UUID.randomUUID()
-        val message=LiveVoiceProtocol.progress(id,text,eventId) ?: return
+        val message=LiveVoiceProtocol.progress(text,eventId,delegationId) ?: return
         // Log the attempt before the read thread can observe the ack.
         onDiagnostic(LiveDiagnostics.Event.PROGRESS_ATTEMPTED)
-        if(runCatching {socket.text(message)}.isFailure)
+        if(runCatching {sendControl(message)}.isFailure)
             onDiagnostic(LiveDiagnostics.Event.PROGRESS_WRITE_FAILED)
     }
 
     fun commentary(id:String,text:String) {
         if(ready.get() && !closed.get() && !finishing.get()) {
-            socket.text(LiveVoiceProtocol.commentary(id,text,"pocket-"+java.util.UUID.randomUUID()))
+            sendControl(LiveVoiceProtocol.commentary(id,text,"pocket-"+java.util.UUID.randomUUID()))
         } else throw IOException("Voice session is not active")
     }
 
     fun chooseOutput(id:Int?):Boolean = synchronized(audioGate) {
-        ready.get() && !closed.get() && !finishing.get() && audioRoute.choose(id)
+        if(!ready.get() || closed.get() || finishing.get()) return@synchronized false
+        onDiagnostic(LiveDiagnostics.Event.LIVE_OUTPUT_SWITCH_REQUESTED)
+        audioRoute.choose(id).also {changed ->
+            if(!changed) onDiagnostic(LiveDiagnostics.Event.LIVE_OUTPUT_SWITCH_REJECTED)
+        }
     }
 
     fun setMicMuted(muted:Boolean):Boolean {
@@ -327,7 +382,7 @@ internal class LiveVoiceEngine(
         stopAudio()
         microphone.get()?.interrupt()
         player.get()?.interrupt()
-        worker("pocket-live-close") {runCatching {socket.text("{\"type\":\"session.close\"}")}}
+        worker("pocket-live-close") {runCatching {sendControl("{\"type\":\"session.close\"}")}}
         worker("pocket-live-close-timeout") {
             Thread.sleep(2000)
             close()

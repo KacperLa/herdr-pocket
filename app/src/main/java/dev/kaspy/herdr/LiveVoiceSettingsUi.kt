@@ -3,6 +3,10 @@ package dev.kaspy.herdr
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.PersistableBundle
+import androidx.compose.material3.Switch
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.Alignment
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
@@ -132,6 +136,17 @@ internal fun LiveVoiceServiceSettings(voice:PocketLiveVoice) {
         else -> "Connection changes save when you finish editing."
     })
     Text("The call button starts Live Voice immediately. Calls send microphone audio and verified Lucid replies to your configured service and can continue while the screen is locked. Tool approvals stay in Lucid chat.")
+    var taskClearRevision by remember(voice) {mutableStateOf(0)}
+    LiveTaskServiceSettings(voice,taskClearRevision)
+    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        Switch(checked=voice.detailedDiagnostics,onCheckedChange=voice::setTestTraceCapture,
+            enabled=voice.phase==LiveVoiceUiPhase.IDLE,modifier=Modifier.semantics {
+                stateDescription=if(voice.detailedDiagnostics) "Capturing detailed test trace" else "Detailed test trace off"
+            })
+        Text("Detailed test diagnostics")
+    }
+    Text("Off by default. Turn on before a test call. This includes transcripts and task drafts. Turning it off clears the trace.")
+    if(voice.detailedDiagnostics) TextButton(onClick=voice::clearDetailedDiagnostics) {Text("Clear test trace")}
     var diagnosticReport by remember {mutableStateOf<String?>(null)}
     TextButton(onClick={diagnosticReport=voice.diagnosticText()}) {Text("View diagnostics")}
     diagnosticReport?.let { report ->
@@ -139,8 +154,9 @@ internal fun LiveVoiceServiceSettings(voice:PocketLiveVoice) {
         PocketDialog(onDismissRequest={diagnosticReport=null},title={Text("Live Voice diagnostics")},
             text={
                 Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                    Text("Recent events from this app session. No API keys, server URLs, terminal text, or transcripts.")
-                    Text(report.ifEmpty {"No diagnostic events yet. Try a call first."},
+                    Text("Review before sharing. A detailed trace can contain private conversation text. Credentials and audio data are omitted.")
+                    Text(if(report.length>24_000) "Preview: last 24,000 characters. Copy diagnostics includes the full retained report.\n\n"+report.takeLast(24_000)
+                        else report.ifEmpty {"No diagnostic events yet. Try a call first."},
                         modifier=Modifier.heightIn(max=280.dp).verticalScroll(rememberScrollState()),fontFamily=FontFamily.Monospace)
                 }
             },
@@ -149,13 +165,98 @@ internal fun LiveVoiceServiceSettings(voice:PocketLiveVoice) {
             }},
             dismissButton={TextButton(onClick={diagnosticReport=null}) {Text("Close")}})
     }
-    if(voice.endpoint!=null) TextButton(onClick={
-        endpoint=""
-        profile=LiveVoiceProfile.RELAY_TICKET
-        key.clearText()
-        urlEdited=false
-        voice.clearConfiguration()
+    if(voice.endpoint!=null || voice.taskEndpoint!=null) TextButton(onClick={
+        if(voice.clearConfiguration()) {
+            endpoint=""
+            profile=LiveVoiceProfile.RELAY_TICKET
+            key.clearText()
+            urlEdited=false
+            taskClearRevision++
+        }
     }) {Text("Remove Live Voice settings and keys")}
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LiveTaskServiceSettings(voice:PocketLiveVoice,clearRevision:Int) {
+    val focus=LocalFocusManager.current
+    var url by remember(voice,clearRevision) {mutableStateOf(voice.taskEndpoint.orEmpty())}
+    var model by remember(voice,clearRevision) {mutableStateOf(voice.taskModel)}
+    val key=remember(voice,clearRevision) {TextFieldState()}
+    var edited by remember(voice,clearRevision) {mutableStateOf(false)}
+    val endpoint=LiveTaskComposer.endpoint(url.trim())
+    val saved=voice.hasTaskKey(endpoint)
+    val mask=saved && key.text.isEmpty()
+    val entered=key.text.toString().trim()
+    val trimmedModel=model.trim()
+    val status=liveTaskSettingsStatus(endpoint,trimmedModel,entered,saved,trimmedModel==voice.taskModel)
+    val showErrors=edited || voice.taskEndpoint!=null
+    val urlError=if(showErrors && endpoint==null) "Enter an HTTPS Chat Completions URL." else null
+    val modelError=if(showErrors && !LiveTaskComposer.validModel(trimmedModel)) "Enter the exact model ID from your provider." else null
+    val keyError=when {
+        entered.isNotEmpty() && !LiveVoiceProtocol.validBearer(entered) -> "Use an API key without spaces or line breaks."
+        endpoint!=null && !saved && entered.isEmpty() -> "Enter an API key for this URL."
+        else -> null
+    }
+    val save:()->Unit={
+        if(voice.saveTaskSettings(url,model.trim(),key.text.toString().trim())) key.clearText()
+    }
+    val saveOnExit by rememberUpdatedState(save)
+    DisposableEffect(voice) {onDispose {saveOnExit()}}
+    var urlFocused by remember {mutableStateOf(false)}
+    var modelFocused by remember {mutableStateOf(false)}
+    var keyFocused by remember {mutableStateOf(false)}
+    Text("Task drafting")
+    Text("Pocket sends the recent call transcript to this separate Chat Completions service when Live Voice delegates a task. Use a provider you trust. This service does not receive microphone audio or tool approvals.")
+    OutlinedTextField(value=url,onValueChange={
+        val next=it.take(2048)
+        if(LiveTaskComposer.endpoint(next.trim())!=endpoint) key.clearText()
+        url=next
+        edited=true
+    },singleLine=true,label={Text("Task API URL")},
+        modifier=Modifier.fillMaxWidth().onFocusChanged {
+            val previous=urlFocused
+            urlFocused=it.isFocused
+            if(previous && !urlFocused) save()
+        },
+        isError=urlError!=null,supportingText=urlError?.let {error -> {Text(error)}},
+        keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri,imeAction=ImeAction.Done),
+        keyboardActions=KeyboardActions(onDone={focus.clearFocus();save()}))
+    OutlinedTextField(value=model,onValueChange={model=it.take(200);edited=true},
+        singleLine=true,label={Text("Task model ID")},modifier=Modifier.fillMaxWidth().onFocusChanged {
+            val previous=modelFocused
+            modelFocused=it.isFocused
+            if(previous && !modelFocused) save()
+        },
+        isError=modelError!=null,supportingText=modelError?.let {error -> {Text(error)}},
+        keyboardOptions=KeyboardOptions(autoCorrectEnabled=false,imeAction=ImeAction.Done),
+        keyboardActions=KeyboardActions(onDone={focus.clearFocus();save()}))
+    OutlinedSecureTextField(state=key,label={Text("Task API key")},
+        labelPosition=TextFieldLabelPosition.Attached(alwaysMinimize=saved),
+        placeholder=if(mask) {{Text("••••••••",Modifier.clearAndSetSemantics {})}} else null,
+        modifier=Modifier.fillMaxWidth().onFocusChanged {
+            val previous=keyFocused
+            keyFocused=it.isFocused
+            if(previous && !keyFocused) save()
+        }.semantics {if(mask) stateDescription="API key saved"},
+        isError=keyError!=null,supportingText=keyError?.let {error -> {Text(error)}},
+        keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password,imeAction=ImeAction.Done),
+        onKeyboardAction={focus.clearFocus();save()},
+        inputTransformation=InputTransformation.maxLength(2048),textObfuscationMode=TextObfuscationMode.Hidden)
+    Text(when {
+        status==LiveTaskSettingsStatus.UNCHANGED -> "Task service saved."
+        (urlError!=null || modelError!=null || keyError!=null) && voice.taskEndpoint!=null ->
+            "Your last saved task service is unchanged."
+        urlError!=null || modelError!=null || keyError!=null -> "Changes aren’t saved yet."
+        else -> "Valid settings save when you finish editing."
+    })
+    if(voice.taskEndpoint!=null) TextButton(onClick={
+        key.clearText()
+        url=""
+        model=""
+        edited=false
+        voice.clearTaskSettings()
+    }) {Text("Remove task API settings and key")}
 }
 
 @Composable
@@ -197,7 +298,9 @@ private fun copyLiveDiagnostics(context:Context,report:String) {
     if(report.isEmpty()) return
     val copied=runCatching {
         val clipboard=checkNotNull(context.getSystemService(ClipboardManager::class.java))
-        clipboard.setPrimaryClip(ClipData.newPlainText("Pocket Live Voice diagnostics",report))
+        val clip=ClipData.newPlainText("Pocket Live Voice diagnostics",report)
+        clip.description.extras=PersistableBundle().apply {putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE,true)}
+        clipboard.setPrimaryClip(clip)
     }.isSuccess
     if(!copied) Toast.makeText(context,"Could not copy diagnostics.",Toast.LENGTH_SHORT).show()
 }
