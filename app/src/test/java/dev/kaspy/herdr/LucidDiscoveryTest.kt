@@ -60,6 +60,21 @@ class LucidDiscoveryTest {
         val duplicate=LucidDiscovery.Complete(indexed=mapOf(lucidPaneIndex(null,"w1:p2")!! to listOf("a","b")))
         assertEquals(LucidPaneResolution.Retry,duplicate.resolvePane("w1:p2"))
     }
+    @Test fun pinEligibilityUsesTheSameAgentClassificationAsTheVisibleCard() {
+        val pane=TuiLocation("term-a","w1:p2","w1:t1","w1")
+        val terminal=CoreSession("term-a","Lucid","live","",null,tuiLocation=pane,isAgent=false)
+        val key=checkNotNull(lucidPaneIndex("work",pane.paneId))
+        val indexed=LucidDiscovery.Complete(mapOf(key to listOf("/lucid.sock")))
+        val ambiguous=LucidDiscovery.Complete(mapOf(key to listOf("/a.sock","/b.sock")))
+        assertTrue(terminal.isRosterAgent(indexed,"work"))
+        assertEquals(terminal.address,terminal.withLucidCard(indexed,"work").address)
+        assertFalse(terminal.isRosterAgent(indexed,"other"))
+        assertFalse(terminal.copy(state="closed").isRosterAgent(indexed,"work"))
+        assertFalse(terminal.isRosterAgent(ambiguous,"work"))
+        assertFalse(terminal.isRosterAgent(LucidDiscovery.Complete(),"work"))
+        assertTrue(terminal.copy(isAgent=true).isRosterAgent(LucidDiscovery.Complete(),"work"))
+    }
+
     @Test fun theSameLivePaneGetsLucidCardActionsInEitherRoster() {
         val pane=TuiLocation("term-a","w1:p2","w1:t1","w1")
         val terminal=CoreSession("term-a","Lucid","live","",null,tuiLocation=pane,isAgent=false)
