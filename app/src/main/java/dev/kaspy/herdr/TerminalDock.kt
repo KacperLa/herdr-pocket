@@ -42,11 +42,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -201,6 +203,8 @@ private fun DirectionKeys(
     var triggerCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val keyCoordinates=remember(terminalIdentity,active) { mutableStateMapOf<DpadShortcut,LayoutCoordinates>() }
     var slidePosition by remember(terminalIdentity,active) { mutableStateOf<Offset?>(null) }
+    val slideHaptics=remember(terminalIdentity,active) { DpadSlideHaptics() }
+    val haptics by rememberUpdatedState(LocalHapticFeedback.current)
     val currentOnKey by rememberUpdatedState(onKey)
     val currentOnExpandedChange by rememberUpdatedState(onExpandedChange)
     val showing=expanded || slidePosition!=null
@@ -212,7 +216,14 @@ private fun DirectionKeys(
         key to Rect(origin.x,origin.y,origin.x+coordinates.size.width,origin.y+coordinates.size.height)
     })
 
+    fun updateSlideHaptics(point:Offset) {
+        if(slideHaptics.enteredKey(keyAt(point))) {
+            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+        }
+    }
+
     fun close() {
+        slideHaptics.enteredKey(null)
         slidePosition=null
         currentOnExpandedChange(false)
     }
@@ -250,6 +261,7 @@ private fun DirectionKeys(
                                 break
                             }
                             slidePosition=point
+                            updateSlideHaptics(point)
                         } else if(!change.pressed) {
                             break
                         }
@@ -285,7 +297,13 @@ private fun DirectionKeys(
         if(showing && active) {
             val highlighted=slidePosition?.let { keyAt(it) }
             val register:(DpadShortcut,LayoutCoordinates?)->Unit={key,coordinates ->
-                if(coordinates==null) keyCoordinates.remove(key) else keyCoordinates[key]=coordinates
+                if(coordinates==null) {
+                    keyCoordinates.remove(key)
+                } else {
+                    keyCoordinates[key]=coordinates
+                    // The popup can finish laying out after the finger has already landed.
+                    slidePosition?.let { updateSlideHaptics(it) }
+                }
             }
             Popup(
                 popupPositionProvider=DirectionPopupPosition,
@@ -350,6 +368,16 @@ internal enum class DpadShortcut(val keyCode:Int,val label:Int) {
     END(KeyEvent.KEYCODE_MOVE_END,R.string.terminal_key_end),
     PAGE_UP(KeyEvent.KEYCODE_PAGE_UP,R.string.terminal_key_page_up),
     PAGE_DOWN(KeyEvent.KEYCODE_PAGE_DOWN,R.string.terminal_key_page_down),
+}
+
+internal class DpadSlideHaptics {
+    private var hovered:DpadShortcut?=null
+
+    fun enteredKey(key:DpadShortcut?):Boolean {
+        val changed=key!=hovered
+        hovered=key
+        return key!=null && changed
+    }
 }
 
 internal fun dpadKeyAt(point:Offset,bounds:List<Pair<DpadShortcut,Rect>>):DpadShortcut? =

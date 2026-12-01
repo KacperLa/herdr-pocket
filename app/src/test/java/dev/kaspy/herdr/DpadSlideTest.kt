@@ -67,4 +67,23 @@ class DpadSlideTest {
         assertNull(dpadKeyAt(Offset(Float.POSITIVE_INFINITY, 4f), bounds(0f, 0f)))
         assertNull(dpadKeyAt(Offset(4f, 4f), emptyList()))
     }
+
+    @Test fun hapticsTickOnlyOnButtonEntryAndAgainAfterReentry() {
+        val layout = bounds(30f, 100f)
+        val haptics = DpadSlideHaptics()
+        val path = listOf(
+            Offset.Unspecified,       // Popup has not laid out.
+            Offset(40f, 110f),        // Home.
+            Offset(45f, 115f),        // Still Home.
+            Offset(145f, 110f),       // Up.
+            Offset(130f, 110f),       // Gap.
+            Offset(145f, 110f),       // Back on Up.
+            Offset.Unspecified,       // Gesture ended.
+            Offset(145f, 110f),       // New gesture starts on Up.
+        )
+        assertEquals(
+            listOf(false, true, false, true, false, true, false, true),
+            path.map { haptics.enteredKey(dpadKeyAt(it, layout)) },
+        )
+    }
 }
