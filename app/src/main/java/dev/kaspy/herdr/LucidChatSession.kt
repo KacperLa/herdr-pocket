@@ -32,7 +32,7 @@ internal class LucidChatSession(
     private val voiceLink:LucidVoiceLink,
     private val scope:CoroutineScope,
     private val atBottom:()->Boolean,
-    private val follow:()->Unit,
+    private val follow:(historyTruncated:Boolean)->Unit,
 ) {
     val permissions=mutableStateListOf<JSONObject>()
     var instance by mutableStateOf("")
@@ -44,6 +44,8 @@ internal class LucidChatSession(
     var activeTurnSeq by mutableLongStateOf(0L)
         private set
     var status by mutableStateOf<String?>(null)
+        private set
+    var historyTruncated by mutableStateOf(false)
         private set
     var notice by mutableStateOf<String?>(null)
         private set
@@ -112,13 +114,14 @@ internal class LucidChatSession(
                                     handshakeTimer.cancel()
                                     if(row.optBoolean("reset")) {
                                         history.clear()
+                                        historyTruncated=false
                                     }
                                     instance=row.optString("instance")
                                     after=row.optLong("after")
                                     busy=row.optBoolean("busy")
                                     activeTurnSeq=row.optLong("activeTurnSeq",0)
                                     permissions.clear()
-                                    if(row.optBoolean("truncated")) notice="Earlier messages expired."
+                                    if(row.optBoolean("truncated")) historyTruncated=true
                                 }
                                 "pendingPermission" -> {
                                     check(receivedHello && !ready)
@@ -186,7 +189,7 @@ internal class LucidChatSession(
                                     appendLucidHistory(history,historyRow)
                                     if(history.size>250) history.removeAt(0)
                                     while(history.count {it.optString("type")=="image"}>8) history.removeAt(history.indexOfFirst {it.optString("type")=="image"})
-                                    if(followNow) follow()
+                                    if(followNow) follow(historyTruncated)
                                 }
                             }
                         }

@@ -64,14 +64,17 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
     val history=remember {mutableStateListOf<JSONObject>()}
     val transcript by remember {derivedStateOf {lucidTranscriptItems(history)}}
     val activity by remember {derivedStateOf {lucidActivity(history)}}
-    fun followLatest() {if(transcript.isNotEmpty()) list.requestScrollToItem(transcript.size)}
+    fun followLatest(historyTruncated:Boolean) {
+        val endIndex=transcript.size + if(historyTruncated) 1 else 0
+        if(endIndex>0) list.requestScrollToItem(endIndex)
+    }
     val session=remember {LucidChatSession(history,open,paneId,herdrSession,voiceLink,scope,
         atBottom={!list.isScrollInProgress && !list.canScrollForward},follow=::followLatest)}
 
     DisposableEffect(Unit) {onDispose {session.close()}}
     BackHandler(enabled=!overlay,onBack=onBack)
     LaunchedEffect(Unit) {session.connect()}
-    LaunchedEffect(session.ready) {if(session.ready) followLatest()}
+    LaunchedEffect(session.ready) {if(session.ready) followLatest(session.historyTruncated)}
     val reviewed=reviewedPermissionId?.takeIf {lucidPermission(session.permissions,it)!=null}
     val header=agentSessionHeaderMetrics()
     val inCall=voice.phase.showsCallControls
@@ -81,7 +84,7 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
             header=header,
             showCallBar=inCall && !overlay,
             callBar={LiveVoiceCallBar(voice,avatarScope,avatarAddress)},
-            jumpToBottom=if(session.ready && canJumpToBottom && !overlay) ::followLatest else null,
+            jumpToBottom=if(session.ready && canJumpToBottom && !overlay) ({followLatest(session.historyTruncated)}) else null,
             transcript={topPadding,bottomPadding ->
                 if(!session.ready) {
                     Box(Modifier.fillMaxSize().padding(start=12.dp,end=12.dp,top=topPadding,bottom=12.dp),
@@ -100,6 +103,16 @@ internal fun LucidChatScreen(open:()->LucidTunnel,paneId:String,herdrSession:Str
                 LazyColumn(state=list,modifier=Modifier.fillMaxSize(),
                     contentPadding=PaddingValues(start=12.dp,end=12.dp,top=topPadding,bottom=bottomPadding),
                     verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    if(session.historyTruncated) {
+                        item(key="conversation-history-limit") {
+                            Text(
+                                "Older messages aren’t available here. Check the Lucid terminal (TUI) for earlier history.",
+                                modifier=Modifier.fillMaxWidth().padding(vertical=4.dp),
+                                color=MaterialTheme.colorScheme.onSurfaceVariant,
+                                style=MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    }
                     items(transcript,key={ entry ->
                         when(entry) {
                             is LucidTranscriptItem.Event -> entry.row.optLong("seq")
