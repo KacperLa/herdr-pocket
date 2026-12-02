@@ -133,6 +133,7 @@ internal data class AgentFilesUiState(
     val newFolderPrompt: AgentNewFolderPrompt? = null,
     val creatingFolder: Boolean = false,
     val folderMessage: String? = null,
+    val diff: AgentGitDiffUiState? = null,
 )
 
 @Composable
@@ -306,8 +307,12 @@ internal fun AgentFilesExplorer(
     onNewFolder: () -> Unit,
     onConfirmNewFolder: (AgentNewFolderPrompt, String) -> Unit,
     onCancelNewFolder: (AgentNewFolderPrompt) -> Unit,
+    onOpenDiff: () -> Unit,
+    onSelectDiffMode: (GitDiffMode) -> Unit,
+    onRetryDiff: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val diff = state.diff
     val preview = state.preview
     val image = state.image
     val unrenderableName = state.unrenderableName
@@ -317,8 +322,11 @@ internal fun AgentFilesExplorer(
     }
     var wrap by remember(viewerPreferences) { mutableStateOf(viewerPreferences.wrap()) }
     var lineNumbers by remember(viewerPreferences) { mutableStateOf(viewerPreferences.lineNumbers()) }
+    var expandDiffAll by remember(diff?.folder, diff?.mode) { mutableIntStateOf(0) }
+    var collapseDiffAll by remember(diff?.folder, diff?.mode) { mutableIntStateOf(0) }
     val folder = state.folder
     val title = when {
+        diff != null -> stringResource(R.string.agent_files_git_diff)
         preview != null -> displayFileName(preview.name)
         image != null -> displayFileName(image.name)
         unrenderableName != null -> displayFileName(unrenderableName)
@@ -326,7 +334,7 @@ internal fun AgentFilesExplorer(
         else -> stringResource(R.string.agent_files_title)
     }
     val previewName = preview?.name ?: image?.name ?: unrenderableName
-    val isDirectoryTitle = preview == null && image == null && unrenderableName == null && folder != null
+    val isDirectoryTitle = diff == null && preview == null && image == null && unrenderableName == null && folder != null
     val canUseEntries = !state.loading && !state.uploading && !state.deleting && !state.creatingFolder &&
         state.deletePrompt == null && state.newFolderPrompt == null
     val showUp = isDirectoryTitle && state.canGoBack && canUseEntries && state.error == null
@@ -385,6 +393,25 @@ internal fun AgentFilesExplorer(
     ) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             val previewAction: (@Composable () -> Unit)? = when {
+                diff != null -> {
+                    {
+                        key(diff.folder) {
+                            DiffOptionsMenu(
+                                loading = diff.loading,
+                                copyPath = AgentFiles.clipboardPath(diff.folder),
+                                wrap = wrap,
+                                onWrapChange = {
+                                    wrap = it
+                                    viewerPreferences.setWrap(it)
+                                },
+                                hasFiles = diff.summary?.let { it.files.isNotEmpty() || it.untracked.isNotEmpty() } == true,
+                                onRefresh = onRetryDiff,
+                                onExpandAll = { expandDiffAll++ },
+                                onCollapseAll = { collapseDiffAll++ },
+                            )
+                        }
+                    }
+                }
                 previewName != null && !state.loading && state.error == null -> {
                     {
                         key(folder, previewName) {
@@ -411,7 +438,7 @@ internal fun AgentFilesExplorer(
                     { key(folder) {
                         FilesFolderOptions(
                             enabled = canUseEntries, copyPath = AgentFiles.clipboardPath(folder),
-                            onUpload = onUpload, onNewFolder = onNewFolder,
+                            onGitDiff = onOpenDiff, onUpload = onUpload, onNewFolder = onNewFolder,
                         )
                     } }
                 }
@@ -450,6 +477,15 @@ internal fun AgentFilesExplorer(
                 }
             }
             when {
+                diff != null -> AgentGitDiffView(
+                    state = diff,
+                    wrap = wrap,
+                    expandAllSignal = expandDiffAll,
+                    collapseAllSignal = collapseDiffAll,
+                    onSelectMode = onSelectDiffMode,
+                    onRetry = onRetryDiff,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
                 state.loading -> AgentFilesStatus(
                     message = stringResource(R.string.agent_files_loading),
                     busy = true,
@@ -536,12 +572,22 @@ internal fun AgentFilesExplorer(
 }
 
 @Composable
-private fun FilesFolderOptions(enabled: Boolean, copyPath: String?, onUpload: () -> Unit, onNewFolder: () -> Unit) {
+private fun FilesFolderOptions(
+    enabled: Boolean,
+    copyPath: String?,
+    onGitDiff: () -> Unit,
+    onUpload: () -> Unit,
+    onNewFolder: () -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
     Box {
         OverflowDotsButton(48.dp, stringResource(R.string.agent_files_folder_options), { open = true }, enabled)
         PocketMenu(expanded = open && enabled, onDismissRequest = { open = false }) {
             copyPath?.let { CopyPathMenuItem(it) { open = false } }
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.agent_files_git_diff)) },
+                onClick = { open = false; onGitDiff() },
+            )
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.agent_files_upload_menu)) },
                 onClick = { open = false; onUpload() },
@@ -550,6 +596,49 @@ private fun FilesFolderOptions(enabled: Boolean, copyPath: String?, onUpload: ()
                 text = { Text(stringResource(R.string.agent_files_new_folder)) },
                 onClick = { open = false; onNewFolder() },
             )
+        }
+    }
+}
+
+@Composable
+private fun DiffOptionsMenu(
+    loading: Boolean,
+    copyPath: String?,
+    wrap: Boolean,
+    onWrapChange: (Boolean) -> Unit,
+    hasFiles: Boolean,
+    onRefresh: () -> Unit,
+    onExpandAll: () -> Unit,
+    onCollapseAll: () -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        OverflowDotsButton(48.dp, stringResource(R.string.agent_files_diff_options), { open = true })
+        PocketMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.agent_files_diff_refresh)) },
+                onClick = { open = false; onRefresh() },
+                enabled = !loading,
+                modifier = Modifier.heightIn(min = 48.dp),
+            )
+            PreviewToggle(stringResource(R.string.agent_files_wrap), wrap, onWrapChange)
+            if (hasFiles) {
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.agent_files_diff_expand_all)) },
+                    onClick = { open = false; onExpandAll() },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.agent_files_diff_collapse_all)) },
+                    onClick = { open = false; onCollapseAll() },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                )
+            }
+            copyPath?.let {
+                HorizontalDivider()
+                CopyPathMenuItem(it) { open = false }
+            }
         }
     }
 }

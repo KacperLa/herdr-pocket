@@ -1501,6 +1501,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     private class FilesMkdir(val route:FilesRoute,val anchor:FilesUploadAnchor,val prompt:AgentNewFolderPrompt)
     private var pendingFilesMkdir:FilesMkdir?=null
     private var filesMkdirRequest:SshSession.FileRequest?=null
+    private var filesDiffLookup:Long?=null
 
     internal fun openAgentMenu() {
         if (lucidRoute?.let(::currentLucid)==true || canSwitchAgents && terminalVisible && !showAgentSwitcher) {
@@ -1626,7 +1627,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     internal fun openFilesEntry(entry: AgentFileEntry) {
         val ui = filesUi ?: return
         if (ui.loading || ui.uploading || ui.deleting || pendingFilesDelete!=null || pendingFilesMkdir!=null ||
-            downloadableFile != null || entry !in ui.entries || !entry.canOpen) return
+            downloadableFile != null || ui.diff != null || entry !in ui.entries || !entry.canOpen) return
         filesUi=ui.copy(uploadMessage=null,deleteMessage=null,folderMessage=null)
         fetchFiles(FilesRead(filesFolder + entry.name, preview = !entry.isDirectory))
     }
@@ -1779,7 +1780,8 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         val ui=filesUi ?: return false
         val folder=ui.folder ?: return false
         if(uploadPicker!=null || activeUpload!=null || activeDownload!=null || !currentFilesRoute(route) ||
-            filesRequest!=null || ui.loading || ui.deleting || pendingFilesDelete!=null || pendingFilesMkdir!=null || ui.error!=null || downloadableFile!=null) return false
+            filesRequest!=null || ui.loading || ui.deleting || pendingFilesDelete!=null || pendingFilesMkdir!=null ||
+            ui.error!=null || downloadableFile!=null || ui.diff!=null) return false
         val upload=FileUpload(route,FilesUploadAnchor(root,filesFolder.toList(),folder))
         activeUpload=upload
         uploadPicker=upload
@@ -1892,7 +1894,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         val folder=ui.folder ?: return
         if(!currentFilesRoute(route) || ui.loading || ui.error!=null || ui.uploading || ui.downloading ||
             ui.deleting || pendingFilesDelete!=null || pendingFilesMkdir!=null || downloadableFile!=null ||
-            entry !in ui.entries || !entry.canOpen) return
+            ui.diff!=null || entry !in ui.entries || !entry.canOpen) return
         val prompt=AgentFileDeletePrompt(entry.name,folder,entry.isDirectory)
         pendingFilesDelete=FilesDelete(route,FilesUploadAnchor(root,filesFolder.toList(),folder),entry,prompt)
         filesUi=ui.copy(deletePrompt=prompt,deleteMessage=null,folderMessage=null,uploadMessage=null)
@@ -1943,7 +1945,8 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         val root=filesRoot ?: return
         val folder=ui.folder ?: return
         if(!currentFilesRoute(route) || ui.loading || ui.error!=null || ui.uploading || ui.downloading ||
-            ui.deleting || pendingFilesDelete!=null || pendingFilesMkdir!=null || downloadableFile!=null) return
+            ui.deleting || pendingFilesDelete!=null || pendingFilesMkdir!=null || downloadableFile!=null ||
+            ui.diff!=null) return
         val prompt=AgentNewFolderPrompt(folder)
         pendingFilesMkdir=FilesMkdir(route,FilesUploadAnchor(root,filesFolder.toList(),folder),prompt)
         filesUi=ui.copy(newFolderPrompt=prompt,folderMessage=null,deleteMessage=null,uploadMessage=null)
@@ -1987,6 +1990,89 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    internal fun openFilesDiff() {
+        val ui=filesUi ?: return
+        val route=filesRoute ?: return
+        val folder=ui.folder ?: return
+        if(!currentFilesRoute(route) || ui.loading || ui.error!=null || ui.uploading || ui.downloading ||
+            ui.deleting || ui.creatingFolder || pendingFilesDelete!=null || pendingFilesMkdir!=null ||
+            downloadableFile!=null || ui.diff!=null) return
+        filesUi=ui.copy(
+            uploadMessage=null,
+            deleteMessage=null,
+            folderMessage=null,
+            diff=AgentGitDiffUiState(folder=folder,mode=GitDiffMode.ALL,loading=true),
+        )
+        fetchFilesDiff(folder,GitDiffMode.ALL)
+    }
+
+    internal fun selectFilesDiffMode(mode:GitDiffMode) {
+        val ui=filesUi ?: return
+        val diff=ui.diff ?: return
+        val route=filesRoute ?: return
+        if(!currentFilesRoute(route) || diff.loading || diff.notARepo || diff.mode==mode) return
+        filesUi=ui.copy(diff=diff.copy(mode=mode,loading=true,error=null))
+        fetchFilesDiff(diff.folder,mode)
+    }
+
+    internal fun retryFilesDiff() {
+        val ui=filesUi ?: return
+        val diff=ui.diff ?: return
+        val route=filesRoute ?: return
+        if(!currentFilesRoute(route) || diff.loading) return
+        filesUi=ui.copy(diff=diff.copy(loading=true,error=null,notARepo=false))
+        fetchFilesDiff(diff.folder,diff.mode)
+    }
+
+    private fun cancelFilesDiff() {
+        filesDiffLookup?.let {
+            sshOperations.take(it)
+            ssh.cancelOperation(it)
+        }
+        filesDiffLookup=null
+    }
+
+    private fun fetchFilesDiff(folder:String,mode:GitDiffMode) {
+        val route=filesRoute ?: return
+        if(!currentFilesRoute(route)) return
+        cancelFilesDiff()
+        val command=AgentGitDiff.command(folder,mode)
+        if(command==null) {
+            filesUi=filesUi?.let { ui ->
+                ui.diff?.let { diff ->
+                    ui.copy(diff=diff.copy(loading=false,error="This folder path can’t be inspected.",canRetry=false))
+                } ?: ui
+            }
+            return
+        }
+        val id=ssh.listOnTransport(command)
+        if(id==null) {
+            filesUi=filesUi?.let { ui ->
+                ui.diff?.let { diff ->
+                    ui.copy(diff=diff.copy(loading=false,error="The connection is busy. Try again.",canRetry=true))
+                } ?: ui
+            }
+            return
+        }
+        filesDiffLookup=id
+        trackOperation(id) { result ->
+            if(filesDiffLookup!=id) return@trackOperation
+            filesDiffLookup=null
+            if(!currentFilesRoute(route)) return@trackOperation
+            val ui=filesUi ?: return@trackOperation
+            val diff=ui.diff?.takeIf {it.folder==folder && it.mode==mode} ?: return@trackOperation
+            filesUi=when(result) {
+                is SshOperationResult.Listed -> when(val parsed=AgentGitDiff.parseResponse(result.event.stdout,result.event.exitStatus,mode)) {
+                    is GitDiffResponse.Ready -> ui.copy(diff=diff.copy(loading=false,summary=parsed.summary,notARepo=false,error=null))
+                    GitDiffResponse.NotARepo -> ui.copy(diff=diff.copy(loading=false,summary=null,notARepo=true,error=null))
+                    is GitDiffResponse.Failure -> ui.copy(diff=diff.copy(loading=false,error=parsed.message,canRetry=parsed.canRetry))
+                }
+                is SshOperationResult.Failed -> ui.copy(diff=diff.copy(loading=false,error="Could not load Git diff. Try again.",canRetry=true))
+                is SshOperationResult.Switched -> ui
+            }
+        }
+    }
+
     internal fun retryFiles() {
         if (filesUi?.loading != false || filesRoute == null) return
         if (filesRoot == null) resolveFilesRoot() else fetchFiles(filesLastRead)
@@ -2003,6 +2089,11 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         }
         activeDownload?.let {endDownload(it,null)}
         val ui = filesUi ?: return
+        if (ui.diff != null) {
+            cancelFilesDiff()
+            filesUi = ui.copy(diff = null)
+            return
+        }
         when (filesBackAction(ui.folder != null, filesFolder.isNotEmpty(), ui.loading, downloadableFile != null || ui.error != null)) {
             FilesBackAction.MENU -> closeFiles()
             FilesBackAction.CANCEL_READ -> {
@@ -2022,6 +2113,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun closeFiles() {
+        cancelFilesDiff()
         filesMkdirRequest?.let(ssh::cancelFiles)
         filesMkdirRequest=null
         pendingFilesMkdir=null
@@ -3855,7 +3947,8 @@ private data class PendingTerminalLink(val target:TerminalWebLink,val route:Remo
     when {
         files!=null -> AgentFilesExplorer(files,m::openFilesEntry,m::backInFiles,m::retryFiles,onDownload=saveFile,onUpload=uploadFile,
             onDeleteEntry=m::askDeleteFilesEntry,onConfirmDelete=m::confirmFilesDelete,onCancelDelete=m::cancelFilesDelete,
-            onNewFolder=m::askNewFilesFolder,onConfirmNewFolder=m::confirmNewFilesFolder,onCancelNewFolder=m::cancelNewFilesFolder)
+            onNewFolder=m::askNewFilesFolder,onConfirmNewFolder=m::confirmNewFilesFolder,onCancelNewFolder=m::cancelNewFilesFolder,
+            onOpenDiff=m::openFilesDiff,onSelectDiffMode=m::selectFilesDiffMode,onRetryDiff=m::retryFilesDiff)
         m.agentMenuOpen -> {
             val details=m.activeAgentDetails
             val lucidType=if(lucid) details?.agent?.takeIf {it.isNotBlank() && !it.equals("lucid",true)}
