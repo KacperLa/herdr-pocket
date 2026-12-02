@@ -43,6 +43,10 @@ class AgentGitDiffTest {
         assertTrue(cmd.contains("core.quotepath=false"))
         assertTrue(cmd.contains("ls-files --others --exclude-standard -- ."))
         assertTrue(cmd.contains("HEAD -- ."))
+        assertTrue(cmd.contains("hash-object -t tree /dev/null"))
+        assertTrue(cmd.contains("run_capped"))
+        assertFalse(cmd.contains("| head -c "))
+        assertFalse(cmd.contains("| head -n "))
 
         val stagedCmd = checkNotNull(AgentGitDiff.command("/repo/sub", GitDiffMode.STAGED))
         assertTrue(stagedCmd.contains("--cached -- ."))

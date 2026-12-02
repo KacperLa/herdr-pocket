@@ -266,7 +266,11 @@ private fun canVisuallyWrap(
 
     val trailingGap = prevRightEdge - prevSlice.end
     val usedWidth = prevSlice.end - paneStart
-    val prevCompleteEnd = prevTokenHasCompleteEnd(prevToken)
+    val prevLastSegment = prevToken.substringAfterLast('/')
+    val prevHasLineSuffix = FILE_LINE_SUFFIX.containsMatchIn(prevToken)
+    val prevHasRecognizedExt = !prevHasLineSuffix && hasRecognizedExtension(prevLastSegment)
+    val prevHasAnyExt = !prevHasLineSuffix && hasExtension(prevLastSegment)
+    val prevCompleteEnd = prevHasLineSuffix || prevHasRecognizedExt || prevHasAnyExt
     val fitsWrapGeometry = when {
         trailingGap <= 2 -> true
         trailingGap <= 4 && (('/' in prevToken && !prevCompleteEnd) || prevToken.endsWith('/') ||
@@ -292,7 +296,8 @@ private fun canVisuallyWrap(
     }
     if (prevToken.endsWith('.') && prevToken != ".") {
         if (prevTokenHasCompleteEnd(prevToken.dropLast(1))) return false
-        if ('/' in nextToken || (!nextToken[0].isLowerCase() && !nextToken[0].isDigit())) return false
+        val nextPathPart = stripFileLineSuffix(nextToken)
+        if ('/' in nextToken || nextPathPart.isEmpty() || !hasRecognizedExtension("a.$nextPathPart")) return false
     }
     if (nextToken.startsWith('/')) {
         val prevIsPrefix = '/' in prevToken || prevToken == "." || prevToken.equals("file:", ignoreCase = true)
@@ -301,20 +306,38 @@ private fun canVisuallyWrap(
     if (prevToken.all { it.isLetter() } && isTerminalFileLinkCandidate(nextToken)) {
         return false
     }
-    if (prevCompleteEnd) {
+    if (prevHasLineSuffix) {
+        val isLineContinuation = trailingGap == 0 && (
+            (nextToken.startsWith(':') && nextToken.length > 1 && nextToken.substring(1).all { it.isDigit() }) ||
+                (nextToken.startsWith('-') && FILE_LINE_SUFFIX.matches("#L1$nextToken"))
+            )
+        if (!isLineContinuation) return false
+    } else if (prevHasRecognizedExt || prevHasAnyExt) {
         val isLineSuffix = nextToken.startsWith(':') || nextToken.startsWith("#L")
-        val isTinyExtensionTail = trailingGap <= 2 && '/' !in nextToken && !nextToken.startsWith('.') &&
-            !hasRecognizedExtension(nextToken) && nextToken.length <= 4 &&
-            nextToken.all { it.isLetterOrDigit() || it == ':' || it == '#' }
-        if (!isLineSuffix && !isTinyExtensionTail) return false
+        val nextPathPart = stripFileLineSuffix(nextToken)
+        val completesRecognizedExt = trailingGap == 0 && '/' !in nextToken &&
+            nextPathPart.isNotEmpty() && nextPathPart.all { it.isLowerCase() || it.isDigit() } &&
+            hasRecognizedExtension(prevLastSegment + nextPathPart)
+        if (!isLineSuffix && !completesRecognizedExt) return false
+    } else if (isTerminalFileLinkCandidate(prevToken) && !prevToken.endsWith('/') && !prevToken.endsWith('-') &&
+        '/' !in nextToken && '.' !in nextToken && ':' !in nextToken && '#' !in nextToken &&
+        nextToken[0].isUpperCase()
+    ) {
+        val nextRightEdge = trailingPaneRightEdge(nextText, nextSlice.end)
+        if (nextRightEdge == null || nextRightEdge - nextSlice.end > 2) return false
     }
     return true
+}
+
+private fun stripFileLineSuffix(token: String): String {
+    val match = FILE_LINE_SUFFIX.find(token) ?: return token
+    return token.substring(0, match.range.first)
 }
 
 private fun prevTokenHasCompleteEnd(token: String): Boolean {
     if (FILE_LINE_SUFFIX.containsMatchIn(token)) return true
     val lastSegment = token.substringAfterLast('/')
-    return hasRecognizedExtension(lastSegment)
+    return hasRecognizedExtension(lastSegment) || hasExtension(lastSegment)
 }
 
 private fun leadingPaneBorder(text: String, tokenStart: Int): Int? {

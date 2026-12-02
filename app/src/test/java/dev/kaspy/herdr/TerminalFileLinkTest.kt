@@ -222,6 +222,33 @@ class TerminalFileLinkTest {
             row("Next sentence       "),
         )
         assertEquals("app/src/Main.kt", hit(0, 6, *sentenceEnd))
+
+        // Complete paths followed by ordinary words on the next line must not merge.
+        val pathBeforeDone = arrayOf(
+            row("./src/Main.kt"),
+            row("Done         "),
+        )
+        assertEquals("./src/Main.kt", hit(0, 6, *pathBeforeDone))
+        assertNull(hit(1, 1, *pathBeforeDone))
+
+        val pathBeforeLowerWord = arrayOf(
+            row("./src/Main.kt"),
+            row("done         "),
+        )
+        assertEquals("./src/Main.kt", hit(0, 6, *pathBeforeLowerWord))
+        assertNull(hit(1, 1, *pathBeforeLowerWord))
+
+        val linePathBeforeWord = arrayOf(
+            row("./src/Main.kt:12"),
+            row("Done            "),
+        )
+        assertEquals("./src/Main.kt:12", hit(0, 6, *linePathBeforeWord))
+
+        val extensionlessPathBeforeWord = arrayOf(
+            row("./src/Main"),
+            row("Done      "),
+        )
+        assertEquals("./src/Main", hit(0, 6, *extensionlessPathBeforeWord))
     }
 
     private fun row(text: String, soft: Boolean = false) = TerminalLinkRow(text, soft)

@@ -86,17 +86,18 @@ internal object AgentGitDiff {
         val diffCap = MAX_DIFF_BYTES + 1
         val untrackedCap = MAX_UNTRACKED + 1
         val untrackedStep = if (mode == GitDiffMode.STAGED) "" else
-            "$git -c core.quotepath=false ls-files --others --exclude-standard -- . | head -n $untrackedCap\n"
+            "run_capped -n $untrackedCap $git -c core.quotepath=false ls-files --others --exclude-standard -- . || exit \$?\n"
         val diffStep = when (mode) {
             GitDiffMode.ALL -> buildString {
                 append("if [ \"\$has_head\" = \"1\" ]; then\n")
-                append("    ").append(diffBase).append(" HEAD -- . | head -c ").append(diffCap).append('\n')
+                append("    run_capped -c ").append(diffCap).append(' ').append(diffBase).append(" HEAD -- . || exit \$?\n")
                 append("else\n")
-                append("    ").append(diffBase).append(" --cached -- . | head -c ").append(diffCap).append('\n')
+                append("    empty_tree=\$($git hash-object -t tree /dev/null) || exit \$?\n")
+                append("    run_capped -c ").append(diffCap).append(' ').append(diffBase).append(" \"\$empty_tree\" -- . || exit \$?\n")
                 append("fi")
             }
-            GitDiffMode.UNSTAGED -> "$diffBase -- . | head -c $diffCap"
-            GitDiffMode.STAGED -> "$diffBase --cached -- . | head -c $diffCap"
+            GitDiffMode.UNSTAGED -> "run_capped -c $diffCap $diffBase -- . || exit \$?"
+            GitDiffMode.STAGED -> "run_capped -c $diffCap $diffBase --cached -- . || exit \$?"
         }
         val body = buildString {
             append("dir=").append(quotedDir).append('\n')
@@ -115,6 +116,23 @@ internal object AgentGitDiff {
             append("    has_head=0\n")
             append("    branch=\$($git symbolic-ref --quiet --short HEAD 2>/dev/null || printf '(no commits)')\n")
             append("fi\n")
+            append("exec 4>&1\n")
+            append("run_capped() {\n")
+            append("    cap_flag=\$1\n")
+            append("    cap_val=\$2\n")
+            append("    shift 2\n")
+            append("    rc=\$({\n")
+            append("        {\n")
+            append("            \"\$@\"\n")
+            append("            printf '%s\\n' \"\$?\" >&3\n")
+            append("        } 4>&- | head \"\$cap_flag\" \"\$cap_val\" >&4 3>&-\n")
+            append("    } 3>&1) || return \$?\n")
+            append("    case \"\$rc\" in\n")
+            append("        0|141) return 0 ;;\n")
+            append("        [0-9]*) return \"\$rc\" ;;\n")
+            append("        *) return 1 ;;\n")
+            append("    esac\n")
+            append("}\n")
             append("printf '%s\\n' '").append(HEADER).append("'\n")
             append("printf 'BRANCH:%s\\n' \"\$branch\"\n")
             append("printf 'TOP:%s\\n' \"\$top\"\n")
