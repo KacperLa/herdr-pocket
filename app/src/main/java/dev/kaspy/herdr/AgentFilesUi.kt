@@ -107,6 +107,7 @@ internal data class AgentFilePreview(
     val name: String,
     val text: String,
     val truncated: Boolean = false,
+    val initialLine: Int? = null,
 )
 
 internal data class AgentFileImagePreview(val name: String, val bitmap: Bitmap)
@@ -163,6 +164,7 @@ internal fun AgentMenuScreen(
     onEditName: () -> Unit,
     onRefresh: () -> Unit,
     onOpenFiles: () -> Unit,
+    onOpenDiff: () -> Unit,
     onBack: () -> Unit,
     typeOverride:String?=null,
     backLabel:String?=null,
@@ -244,39 +246,73 @@ internal fun AgentMenuScreen(
                     }
                 }
                 val cardColor = scheme.onSurface
-                Surface(
-                    onClick = onOpenFiles,
-                    enabled = !refreshing,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor = cardColor,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                Column(
+                    Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Row(
-                        Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    Surface(
+                        onClick = onOpenFiles,
+                        enabled = !refreshing,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = cardColor,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     ) {
-                        Canvas(Modifier.size(26.dp)) {
-                            val h = size.height
-                            val w = size.width
-                            val folder = Path().apply {
-                                moveTo(w * .10f, h * .77f)
-                                lineTo(w * .10f, h * .27f)
-                                lineTo(w * .40f, h * .27f)
-                                lineTo(w * .50f, h * .39f)
-                                lineTo(w * .90f, h * .39f)
-                                lineTo(w * .90f, h * .77f)
-                                close()
+                        Row(
+                            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Canvas(Modifier.size(26.dp)) {
+                                val h = size.height
+                                val w = size.width
+                                val folder = Path().apply {
+                                    moveTo(w * .10f, h * .77f)
+                                    lineTo(w * .10f, h * .27f)
+                                    lineTo(w * .40f, h * .27f)
+                                    lineTo(w * .50f, h * .39f)
+                                    lineTo(w * .90f, h * .39f)
+                                    lineTo(w * .90f, h * .77f)
+                                    close()
+                                }
+                                drawPath(folder, cardColor, style = Stroke(2.dp.toPx(), join = StrokeJoin.Round))
                             }
-                            drawPath(folder, cardColor, style = Stroke(2.dp.toPx(), join = StrokeJoin.Round))
+                            Text(
+                                stringResource(R.string.agent_files_title),
+                                style = MaterialTheme.typography.titleLarge,
+                                modifier = Modifier.weight(1f),
+                            )
                         }
-                        Text(
-                            stringResource(R.string.agent_files_title),
-                            style = MaterialTheme.typography.titleLarge,
-                            modifier = Modifier.weight(1f),
-                        )
+                    }
+                    Surface(
+                        onClick = onOpenDiff,
+                        enabled = !refreshing,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = cardColor,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Canvas(Modifier.size(26.dp)) {
+                                val h = size.height
+                                val w = size.width
+                                val stroke = 2.dp.toPx()
+                                drawLine(cardColor, Offset(w * .24f, h * .34f), Offset(w * .76f, h * .34f), stroke, StrokeCap.Round)
+                                drawLine(cardColor, Offset(w * .50f, h * .14f), Offset(w * .50f, h * .54f), stroke, StrokeCap.Round)
+                                drawLine(cardColor, Offset(w * .24f, h * .76f), Offset(w * .76f, h * .76f), stroke, StrokeCap.Round)
+                            }
+                            Text(
+                                stringResource(R.string.agent_files_git_diff),
+                                style = MaterialTheme.typography.titleLarge,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
             }
@@ -798,9 +834,12 @@ private fun TextFilePreview(
             }
         }
     }
-    val sourceStarts = remember(text, lineNumbers) {
-        if (lineNumbers) previewSourceLineStarts(text) else IntArray(0)
+    val allSourceStarts = remember(text, lineNumbers, preview.initialLine) {
+        if (lineNumbers || preview.initialLine != null) previewSourceLineStarts(text) else IntArray(0)
     }
+    val sourceStarts = if (lineNumbers) allSourceStarts else IntArray(0)
+    val targetLineIndex = preview.initialLine?.takeIf { it >= 1 }?.let { it - 1 }?.takeIf { it in allSourceStarts.indices }
+    val targetHighlight = if (darkSurface) Color(0xFF1A2A3D) else Color(0xFFE3F2FD)
     val plainStyle = MaterialTheme.typography.bodyLarge.copy(
         fontFamily = FontFamily.Monospace,
         lineBreak = LineBreak.Simple,
@@ -809,6 +848,17 @@ private fun TextFilePreview(
     val horizontal = rememberScrollState()
     var viewportHeight by remember { mutableIntStateOf(0) }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var jumpedToInitialLine by remember(preview.name, text, preview.initialLine) { mutableStateOf(false) }
+    LaunchedEffect(layout, viewportHeight, targetLineIndex) {
+        val rendered = layout ?: return@LaunchedEffect
+        val lineIndex = targetLineIndex ?: return@LaunchedEffect
+        if (jumpedToInitialLine || viewportHeight <= 0) return@LaunchedEffect
+        val offset = allSourceStarts[lineIndex].coerceAtMost(text.length)
+        val visualLine = rendered.getLineForOffset(offset)
+        val targetTop = rendered.getLineTop(visualLine)
+        vertical.scrollTo((targetTop - viewportHeight * 0.2f).coerceAtLeast(0f).toInt())
+        jumpedToInitialLine = true
+    }
     val density = LocalDensity.current
     val gutterColor = MaterialTheme.colorScheme.onSurfaceVariant
     val fontPixels = with(density) { plainStyle.fontSize.toPx() }
@@ -841,6 +891,21 @@ private fun TextFilePreview(
                 Modifier.fillMaxWidth().onSizeChanged { viewportHeight = it.height }
                     .verticalScroll(vertical).drawBehind {
                         val rendered = layout ?: return@drawBehind
+                        if (targetLineIndex != null) {
+                            val startOffset = allSourceStarts[targetLineIndex].coerceAtMost(text.length)
+                            val endOffset = if (targetLineIndex + 1 < allSourceStarts.size) {
+                                (allSourceStarts[targetLineIndex + 1] - 1).coerceAtLeast(startOffset)
+                            } else text.length
+                            val firstVisual = rendered.getLineForOffset(startOffset)
+                            val lastVisual = rendered.getLineForOffset(endOffset.coerceAtMost(text.length))
+                            val bandTop = rendered.getLineTop(firstVisual)
+                            val bandHeight = (rendered.getLineBottom(lastVisual) - bandTop).coerceAtLeast(0f)
+                            drawRect(
+                                color = targetHighlight,
+                                topLeft = Offset(0f, bandTop),
+                                size = androidx.compose.ui.geometry.Size(size.width, bandHeight),
+                            )
+                        }
                         if (sourceStarts.isEmpty()) return@drawBehind
                         val top = vertical.value.toFloat()
                         val bottom = top + viewportHeight

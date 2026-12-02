@@ -360,6 +360,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
 
     internal fun readFiles(
         pty: Any, root: String, parts: List<String>, preview: Boolean, canonical: Boolean,
+        autoDetect: Boolean = false,
         onResult: (FileRequest, SftpRead) -> Unit,
     ): FileRequest? {
         val attempt = synchronized(lock) {
@@ -386,7 +387,8 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                         channel.connect(5000)
                         connected = true
                         if (request.canceled || !current()) return@execute
-                        AgentSftp(channel).read(root, parts, preview, canonical)
+                        if (autoDetect) AgentSftp(channel).openTarget(root, parts, canonical)
+                        else AgentSftp(channel).read(root, parts, preview, canonical)
                     } catch (error: Exception) {
                         if (connected) AgentSftp.failure(error)
                         else SftpRead.Failure("This SSH connection could not open an SFTP channel.")

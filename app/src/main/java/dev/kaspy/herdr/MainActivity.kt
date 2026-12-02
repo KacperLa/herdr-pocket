@@ -1458,12 +1458,20 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
 
     private class FilesRoute(val pty: Any, val address: String, val session: String?,val lucid:LucidRoute?=null)
-    private data class FilesRead(val parts: List<String>, val preview: Boolean = false)
+    private data class FilesRead(
+        val parts: List<String>,
+        val preview: Boolean = false,
+        val autoDetect: Boolean = false,
+        val initialLine: Int? = null,
+    )
     private var filesRoute: FilesRoute? = null
     private var filesLookup: Long? = null
     private var filesRequest: SshSession.FileRequest? = null
     private var filesRoot: String? = null
     private var filesFolder = emptyList<String>()
+    private var filesFolderLoaded = false
+    private var pendingFilesLink: TerminalFileLink? = null
+    private var pendingFilesDiff = false
     private var filesLastRead = FilesRead(emptyList())
     private var downloadableFile: FilesRead? = null
     private class FileDownload(
@@ -1517,7 +1525,33 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         agentMenuOpen = false
     }
 
+    internal fun canOpenTerminalFileLinks(): Boolean =
+        resume?.backend == AgentBackend.TUI && activeCoreAddress != null &&
+            speechTerminalIdentity() != null && filesUi == null
+
+    internal fun openTerminalFileLink(link: TerminalFileLink) {
+        if (filesUi != null) return
+        val target = resume
+        val address = activeCoreAddress
+        val pty = speechTerminalIdentity()
+        if (target?.backend != AgentBackend.TUI || address == null || pty == null) return
+        liveVoice.stop()
+        filesRoute = FilesRoute(pty, address, target.tuiSession)
+        pendingFilesLink = link
+        filesFolderLoaded = false
+        filesUi = AgentFilesUiState(loading = true)
+        resolveFilesRoot()
+    }
+
     internal fun openAgentFiles() {
+        openAgentFilesRoot(startDiff = false)
+    }
+
+    internal fun openAgentDiff() {
+        openAgentFilesRoot(startDiff = true)
+    }
+
+    private fun openAgentFilesRoot(startDiff: Boolean) {
         if (!agentMenuOpen || agentSettingsLoading || filesUi != null) return
         val lucid=lucidRoute?.takeIf(::currentLucid)
         filesRoute=if(lucid!=null) FilesRoute(lucid.transport,lucid.location.terminalId,lucid.session,lucid)
@@ -1526,12 +1560,23 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             val address = activeCoreAddress
             val pty = speechTerminalIdentity()
             if (target?.backend != AgentBackend.TUI || address == null || pty == null) {
-                filesUi = AgentFilesUiState(error = "Files needs a connected Herdr TUI terminal.", canRetry = false)
+                filesUi = if (startDiff) {
+                    AgentFilesUiState(diff = AgentGitDiffUiState(folder = "", loading = false,
+                        error = "Git diff needs a connected Herdr TUI terminal.", canRetry = false))
+                } else {
+                    AgentFilesUiState(error = "Files needs a connected Herdr TUI terminal.", canRetry = false)
+                }
                 return
             }
             FilesRoute(pty,address,target.tuiSession)
         }
-        filesUi = AgentFilesUiState(loading = true)
+        filesFolderLoaded = false
+        pendingFilesDiff = startDiff
+        filesUi = if (startDiff) {
+            AgentFilesUiState(diff = AgentGitDiffUiState(folder = "", loading = true))
+        } else {
+            AgentFilesUiState(loading = true)
+        }
         resolveFilesRoot()
     }
 
@@ -1541,12 +1586,20 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                 ssh.terminalIdentity() === route.pty && resume?.backend == AgentBackend.TUI &&
                 resume?.tuiSession == route.session))
 
+    private fun setFilesRootFailure(message: String) {
+        filesUi = filesUi?.let { ui ->
+            val diff = ui.diff
+            if (diff != null) ui.copy(loading = false, diff = diff.copy(loading = false, error = message, canRetry = true))
+            else ui.copy(loading = false, error = message)
+        }
+    }
+
     private fun resolveFilesRoot() {
         val route = filesRoute ?: return
         if (!currentFilesRoute(route)) return
         val id = ssh.listOnTransport(TuiAgents.listCommand(route.session))
         if (id == null) {
-            filesUi = filesUi?.copy(loading = false, error = "The connection is busy. Try again.")
+            setFilesRootFailure("The connection is busy. Try again.")
             return
         }
         filesLookup = id
@@ -1555,12 +1608,16 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                 is SshOperationResult.Listed -> acceptFilesRoot(result.event)
                 is SshOperationResult.Failed -> {
                     filesLookup = null
-                    filesUi = filesUi?.copy(loading = false, error = "Could not look up this agent’s folder. Try again.")
+                    setFilesRootFailure("Could not look up this agent’s folder. Try again.")
                 }
                 is SshOperationResult.Switched -> Unit
             }
         }
-        filesUi = filesUi?.copy(loading = true, error = null)
+        filesUi = filesUi?.let { ui ->
+            val diff = ui.diff
+            if (diff != null) ui.copy(loading = false, error = null, diff = diff.copy(loading = true, error = null, notARepo = false))
+            else ui.copy(loading = true, error = null)
+        }
     }
 
     private fun acceptFilesRoot(event: SshSession.Event.OperationList) {
@@ -1573,11 +1630,33 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             else AgentFiles.root(stdout,route.address)
         }.getOrNull() else null
         if (root == null) {
-            filesUi = filesUi?.copy(loading = false, error = "Herdr did not report a working folder for this terminal.")
+            setFilesRootFailure("Herdr did not report a working folder for this terminal.")
             return
         }
         filesRoot = root
-        fetchFiles(FilesRead(emptyList()), canonical = false)
+        val link = pendingFilesLink
+        pendingFilesLink = null
+        val openDiff = pendingFilesDiff
+        pendingFilesDiff = false
+        if (openDiff) {
+            filesUi = filesUi?.copy(
+                folder = root,
+                loading = false,
+                diff = AgentGitDiffUiState(folder = root, mode = GitDiffMode.ALL, loading = true),
+            )
+            fetchFilesDiff(root, GitDiffMode.ALL)
+        } else if (link != null) {
+            val resolved = TerminalFileLink.resolveInRoot(root, link)
+            if (resolved == null) {
+                filesUi = filesUi?.copy(loading = false, error = "This file path can’t be opened.", canRetry = false)
+                return
+            }
+            filesRoot = resolved.root
+            filesFolder = resolved.parts.dropLast(1)
+            fetchFiles(FilesRead(resolved.parts, autoDetect = true, initialLine = resolved.line), canonical = false)
+        } else {
+            fetchFiles(FilesRead(emptyList()), canonical = false)
+        }
     }
 
     private fun fetchFiles(target: FilesRead, canonical: Boolean = filesUi?.folder != null) {
@@ -1588,8 +1667,12 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         downloadableFile = null
         filesUi = filesUi?.copy(loading = true, error = null, preview = null, image = null,
             unrenderableName = null, downloadMessage = null)
-        filesRequest = ssh.readFiles(route.pty, root, target.parts, target.preview, canonical) { request, result ->
-            val image=(result as? SftpRead.Image)?.let {decodeAgentFileImage(it.bytes)}
+        filesRequest = ssh.readFiles(route.pty, root, target.parts, target.preview, canonical, target.autoDetect) { request, result ->
+            val image = when (result) {
+                is SftpRead.Image -> decodeAgentFileImage(result.bytes)
+                is SftpRead.OpenedFile -> (result.content as? SftpRead.Image)?.let { decodeAgentFileImage(it.bytes) }
+                else -> null
+            }
             main.post {
                 if (!currentFilesRoute(route) || filesRequest !== request) return@post
                 filesRequest = null
@@ -1599,6 +1682,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                     is SftpRead.Folder -> {
                         filesRoot = result.root
                         filesFolder = target.parts
+                        filesFolderLoaded = true
                         ui.copy(folder = result.path, entries = result.entries.map {
                             AgentFileEntry(it.name, it.directory, it.directory || it.regular, it.identity)
                         }, loading = false, canGoBack = target.parts.isNotEmpty())
@@ -1606,7 +1690,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                     is SftpRead.Preview -> {
                         downloadableFile = target
                         ui.copy(loading = false,
-                            preview = AgentFilePreview(target.parts.last(), result.text, result.truncated))
+                            preview = AgentFilePreview(target.parts.last(), result.text, result.truncated, target.initialLine))
                     }
                     is SftpRead.Image -> {
                         downloadableFile=target
@@ -1617,6 +1701,29 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                     SftpRead.Unrenderable -> {
                         downloadableFile = target
                         ui.copy(loading = false, unrenderableName = target.parts.last())
+                    }
+                    is SftpRead.OpenedFile -> {
+                        filesRoot = result.root
+                        filesFolder = target.parts.dropLast(1)
+                        filesFolderLoaded = false
+                        val fileTarget = target.copy(preview = true, autoDetect = false)
+                        filesLastRead = fileTarget
+                        downloadableFile = fileTarget
+                        val name = target.parts.last()
+                        val baseUi = ui.copy(folder = result.folder, loading = false, canGoBack = filesFolder.isNotEmpty())
+                        when (val content = result.content) {
+                            is SftpRead.Preview -> baseUi.copy(
+                                preview = AgentFilePreview(name, content.text, content.truncated, target.initialLine),
+                            )
+                            is SftpRead.Image -> if (image == null) baseUi.copy(unrenderableName = name)
+                                else baseUi.copy(image = AgentFileImagePreview(name, image))
+                            SftpRead.Unrenderable -> baseUi.copy(unrenderableName = name)
+                            is SftpRead.Failure -> {
+                                downloadableFile = null
+                                baseUi.copy(error = content.message)
+                            }
+                            else -> baseUi.copy(unrenderableName = name)
+                        }
                     }
                 }
             }
@@ -2020,6 +2127,11 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         val diff=ui.diff ?: return
         val route=filesRoute ?: return
         if(!currentFilesRoute(route) || diff.loading) return
+        if(filesRoot==null) {
+            pendingFilesDiff=true
+            resolveFilesRoot()
+            return
+        }
         filesUi=ui.copy(diff=diff.copy(loading=true,error=null,notARepo=false))
         fetchFilesDiff(diff.folder,diff.mode)
     }
@@ -2090,8 +2202,12 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         activeDownload?.let {endDownload(it,null)}
         val ui = filesUi ?: return
         if (ui.diff != null) {
-            cancelFilesDiff()
-            filesUi = ui.copy(diff = null)
+            if (!filesFolderLoaded) {
+                closeFiles()
+            } else {
+                cancelFilesDiff()
+                filesUi = ui.copy(diff = null)
+            }
             return
         }
         when (filesBackAction(ui.folder != null, filesFolder.isNotEmpty(), ui.loading, downloadableFile != null || ui.error != null)) {
@@ -2104,6 +2220,9 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             FilesBackAction.FOLDER_CONTENTS -> {
                 downloadableFile = null
                 filesUi = ui.copy(preview = null, image = null, unrenderableName = null, error = null, downloadMessage = null)
+                if (!filesFolderLoaded && filesRoot != null) {
+                    fetchFiles(FilesRead(filesFolder))
+                }
             }
             FilesBackAction.PARENT -> {
                 filesUi=ui.copy(uploadMessage=null,deleteMessage=null,folderMessage=null)
@@ -2130,6 +2249,9 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         filesRoute = null
         filesRoot = null
         filesFolder = emptyList()
+        filesFolderLoaded = false
+        pendingFilesLink = null
+        pendingFilesDiff = false
         filesLastRead = FilesRead(emptyList())
         downloadableFile = null
     }
@@ -3647,7 +3769,17 @@ private fun ConnectionSection(title:Int,content:@Composable androidx.compose.fou
     }
 }
 
-private data class PendingTerminalLink(val target:TerminalWebLink,val route:RemoteClickTarget)
+private sealed interface TerminalLinkTarget {
+    val displayText: String
+    data class Web(val link: TerminalWebLink) : TerminalLinkTarget {
+        override val displayText: String get() = link.url
+    }
+    data class File(val link: TerminalFileLink) : TerminalLinkTarget {
+        override val displayText: String get() = link.displayLabel
+    }
+}
+
+private data class PendingTerminalLink(val target:TerminalLinkTarget,val route:RemoteClickTarget)
 
 @Composable private fun TerminalBody(
     m:PocketModel, modifier:Modifier, keyboardRequested:Boolean,interactive:Boolean,
@@ -3660,12 +3792,15 @@ private data class PendingTerminalLink(val target:TerminalWebLink,val route:Remo
     var pendingLink by remember(terminal,interactive) {mutableStateOf<PendingTerminalLink?>(null)}
     val context=LocalContext.current
     val noBrowser=stringResource(R.string.terminal_link_no_browser)
-    fun showInBrowser(link:TerminalWebLink) {
-        if(!openTerminalBrowser(context,link)) {
-            android.widget.Toast.makeText(context,noBrowser,android.widget.Toast.LENGTH_SHORT).show()
+    fun openTerminalLink(target:TerminalLinkTarget) {
+        when(target) {
+            is TerminalLinkTarget.Web -> if(!openTerminalBrowser(context,target.link)) {
+                android.widget.Toast.makeText(context,noBrowser,android.widget.Toast.LENGTH_SHORT).show()
+            }
+            is TerminalLinkTarget.File -> m.openTerminalFileLink(target.link)
         }
     }
-    val browserAction by rememberUpdatedState<(TerminalWebLink)->Unit>(::showInBrowser)
+    val linkAction by rememberUpdatedState<(TerminalLinkTarget)->Unit>(::openTerminalLink)
     val fontSp=m.terminalFontSp.sp
     val fontPx=with(LocalDensity.current) {fontSp.toPx()}
     // Mirror pinned Termlib 0.3.15's measured monospace M advance and snapped row height.
@@ -3693,7 +3828,7 @@ private data class PendingTerminalLink(val target:TerminalWebLink,val route:Remo
             var clickTarget:RemoteClickTarget?=null
             var linkRoute:RemoteClickTarget?=null
             var linkStart:RenderedTerminalLink?=null
-            var safeLink:TerminalWebLink?=null
+            var safeLink:TerminalLinkTarget?=null
             var tap:TerminalTouchTap?=null
             var tapPointer:androidx.compose.ui.input.pointer.PointerId?=null
             var accumulatedX=0f
@@ -3745,7 +3880,12 @@ private data class PendingTerminalLink(val target:TerminalWebLink,val route:Remo
                             if(!modified && pendingLink==null) {
                                 val route=m.terminalLinkRoute(terminal)
                                 val hit=if(route!=null) linkHit?.invoke(down.position.x,down.position.y) else null
-                                val approved=hit?.let { TerminalWebLink.parse(it.url) }
+                                val approved=hit?.let { candidate ->
+                                    TerminalWebLink.parse(candidate.url)?.let(TerminalLinkTarget::Web)
+                                        ?: if(m.canOpenTerminalFileLinks())
+                                            TerminalFileLink.parse(candidate.url,osc8=candidate.osc8)?.let(TerminalLinkTarget::File)
+                                        else null
+                                }
                                 if(approved!=null) {
                                     linkRoute=route
                                     linkStart=hit
@@ -3816,7 +3956,7 @@ private data class PendingTerminalLink(val target:TerminalWebLink,val route:Remo
                         original.consume()
                         if(pendingLink==null && route.matches(m.terminalLinkRoute(terminal)) && start.matches(end)) {
                             if(start.osc8) pendingLink=PendingTerminalLink(link,route)
-                            else browserAction(link)
+                            else linkAction(link)
                         }
                     } else if(target!=null && dimensions.widthPixels==size.width && dimensions.heightPixels==size.height &&
                         terminalGridMatches(size.width,size.height,cellSize.first,cellSize.second,dimensions.columns,dimensions.rows)
@@ -3847,12 +3987,12 @@ private data class PendingTerminalLink(val target:TerminalWebLink,val route:Remo
             onDismissRequest={pendingLink=null},
             title={Text(stringResource(R.string.terminal_link_confirm))},
             text={
-                Text(pending.target.url,Modifier.heightIn(max=240.dp).verticalScroll(rememberScrollState()))
+                Text(pending.target.displayText,Modifier.heightIn(max=240.dp).verticalScroll(rememberScrollState()))
             },
             confirmButton={
                 TextButton(onClick={
                     pendingLink=null
-                    if(pending.route.matches(m.terminalLinkRoute(terminal))) browserAction(pending.target)
+                    if(pending.route.matches(m.terminalLinkRoute(terminal))) linkAction(pending.target)
                 }) {Text(stringResource(R.string.terminal_link_open))}
             },
             dismissButton={TextButton(onClick={pendingLink=null}) {Text(stringResource(android.R.string.cancel))}},
@@ -3955,7 +4095,7 @@ private data class PendingTerminalLink(val target:TerminalWebLink,val route:Remo
                 ?.let {"Lucid · $it"} ?: "Lucid" else null
             AgentMenuScreen(details?.name ?: if(lucid) m.lucidAgentRow?.name ?: "Lucid" else m.agentName,
                 details,m.rosterAvatarScope,m.canRenameActiveAgent,m.agentSettingsLoading,m.agentSettingsNotice,
-                m::askToRenameActiveAgent,m::refreshAgentSettings,m::openAgentFiles,m::dismissAgentSettings,
+                m::askToRenameActiveAgent,m::refreshAgentSettings,m::openAgentFiles,m::openAgentDiff,m::dismissAgentSettings,
                 typeOverride=lucidType,backLabel=if(lucid) "Back to chat" else null)
             m.renamingAgent?.let {RenameAgentDialog(m,it,agentSettings=true)}
         }
