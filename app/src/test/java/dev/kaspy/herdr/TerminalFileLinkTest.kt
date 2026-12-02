@@ -98,13 +98,130 @@ class TerminalFileLinkTest {
         assertNull(hit(0, 5, row("app/src/Main.kt"))) // No terminator at end of physical row.
     }
 
-    @Test fun joinsFileLinksOnlyAcrossNativeSoftWraps() {
+    @Test fun joinsFileLinksAcrossNativeSoftWrapsAndTuiWraps() {
         val first = row("open app/src/main/ja", soft = true)
         val second = row("va/Main.kt:42 \u0000")
         assertEquals("app/src/main/java/Main.kt:42", hit(0, 10, first, second))
         assertEquals("app/src/main/java/Main.kt:42", hit(1, 4, first, second))
         assertNull(hit(0, 10, first))
-        assertNull(hit(0, 10, first.copy(softWrapped = false), second))
+
+        // Native soft wrap ending right at the row edge when the next row starts with a boundary.
+        assertEquals(
+            "app/src/main/Main.kt",
+            hit(0, 8, row("app/src/main/Main.kt", soft = true), row(" next line          ")),
+        )
+
+        // Flush TUI/multiplexer redraw wrap (softWrapped = false).
+        assertEquals("app/src/main/java/Main.kt:42", hit(0, 10, first.copy(softWrapped = false), second))
+        assertEquals("app/src/main/java/Main.kt:42", hit(1, 4, first.copy(softWrapped = false), second))
+
+        // Multi-line indented TUI wrap (Claude/Codex/OpenCode/Herdr bullet list).
+        val indented = arrayOf(
+            row("  • Updated third_party/termlib/src/main/ja"),
+            row("    va/org/connectbot/terminal/ImeInputVie "),
+            row("    w.kt:198                               "),
+        )
+        assertEquals("third_party/termlib/src/main/java/org/connectbot/terminal/ImeInputView.kt:198", hit(0, 16, *indented))
+        assertEquals("third_party/termlib/src/main/java/org/connectbot/terminal/ImeInputView.kt:198", hit(1, 10, *indented))
+        assertEquals("third_party/termlib/src/main/java/org/connectbot/terminal/ImeInputView.kt:198", hit(2, 6, *indented))
+
+        // Box-bordered TUI wrap.
+        val boxed = arrayOf(
+            row("│ app/src/main/java/dev/kaspy/herdr/Main │"),
+            row("│ Activity.kt:42                         │"),
+        )
+        assertEquals("app/src/main/java/dev/kaspy/herdr/MainActivity.kt:42", hit(0, 10, *boxed))
+        assertEquals("app/src/main/java/dev/kaspy/herdr/MainActivity.kt:42", hit(1, 5, *boxed))
+
+        // Side-by-side panes never leak across the vertical pane divider.
+        val split = arrayOf(
+            row("See app/src/main/java/dev/ka │ other/pane.kt "),
+            row("spy/Main.kt                  │ more/text.kt  "),
+        )
+        assertEquals("app/src/main/java/dev/kaspy/Main.kt", hit(0, 10, *split))
+        assertEquals("app/src/main/java/dev/kaspy/Main.kt", hit(1, 4, *split))
+
+        // Word-wrapped at slash or hyphen with trailing margin.
+        val slashWrap = arrayOf(
+            row("  third_party/termlib/src/main/         "),
+            row("  java/org/connectbot/ImeInputView.kt   "),
+        )
+        assertEquals("third_party/termlib/src/main/java/org/connectbot/ImeInputView.kt", hit(0, 10, *slashWrap))
+        assertEquals("third_party/termlib/src/main/java/org/connectbot/ImeInputView.kt", hit(1, 10, *slashWrap))
+
+        val hyphenWrap = arrayOf(
+            row("  See docs/terminal-file-link-          "),
+            row("  wrapping-design.md                    "),
+        )
+        assertEquals("docs/terminal-file-link-wrapping-design.md", hit(0, 10, *hyphenWrap))
+        assertEquals("docs/terminal-file-link-wrapping-design.md", hit(1, 6, *hyphenWrap))
+
+        // Wrapped inside parentheses and split at '.', ':', '/', or extension tail.
+        val parens = arrayOf(
+            row("● Read(app/src/main/java/dev/kaspy/herdr/M "),
+            row("       ainActivity.kt)                     "),
+        )
+        assertEquals("app/src/main/java/dev/kaspy/herdr/MainActivity.kt", hit(0, 12, *parens))
+        assertEquals("app/src/main/java/dev/kaspy/herdr/MainActivity.kt", hit(1, 10, *parens))
+
+        assertEquals(
+            "app/src/main/java/Main.kt:42",
+            hit(0, 8, row("app/src/main/java/Main.kt"), row(":42                      ")),
+        )
+        assertEquals(
+            "app/src/main/java/Main.kt",
+            hit(0, 8, row("app/src/main/java/Main."), row("kt                     ")),
+        )
+        assertEquals(
+            "app/src/main/java/Button.tsx",
+            hit(0, 8, row("app/src/main/java/Button.ts"), row("x                          ")),
+        )
+        assertEquals(
+            "app/src/main/java/Main.kt",
+            hit(0, 8, row("See app/src/main"), row("/java/Main.kt   ")),
+        )
+        assertEquals("app/src/Main.kt", hit(0, 5, row("│app/src/Main.kt│ ")))
+        assertEquals("app/src/Main.kt", hit(0, 5, row("**app/src/Main.kt** ")))
+    }
+
+    @Test fun doesNotFalselyJoinSeparateLinesOrProseBeforePaths() {
+        // Prose word ending at column edge must not glue onto a standalone path on the next row.
+        val proseBeforePath = arrayOf(
+            row("Please check the updated terminal file"),
+            row("app/src/main/java/Main.kt             "),
+        )
+        assertEquals("app/src/main/java/Main.kt", hit(1, 5, *proseBeforePath))
+        assertNull(hit(0, 35, *proseBeforePath))
+
+        val labelBeforePath = arrayOf(
+            row("Please check the modified file:"),
+            row("app/src/main/java/Main.kt      "),
+        )
+        assertEquals("app/src/main/java/Main.kt", hit(1, 5, *labelBeforePath))
+
+        // Consecutive complete file paths (e.g. git diff --name-only) stay distinct even at exact width.
+        val fileList = arrayOf(
+            row("app/src/main/java/dev/kaspy/herdr/Main.kt"),
+            row("app/src/main/java/dev/kaspy/herdr/Test.kt"),
+            row("                                         "),
+        )
+        assertEquals("app/src/main/java/dev/kaspy/herdr/Main.kt", hit(0, 10, *fileList))
+        assertEquals("app/src/main/java/dev/kaspy/herdr/Test.kt", hit(1, 10, *fileList))
+
+        // Short ls -F directories do not merge across lines.
+        val dirList = arrayOf(
+            row("app/                                    "),
+            row("docs/                                   "),
+        )
+        assertEquals("app/", hit(0, 1, *dirList))
+        assertEquals("docs/", hit(1, 1, *dirList))
+
+        // Sentence-ending period after a complete file path must not absorb the next line.
+        val sentenceEnd = arrayOf(
+            row("See app/src/Main.kt."),
+            row("Next sentence       "),
+        )
+        assertEquals("app/src/Main.kt", hit(0, 6, *sentenceEnd))
     }
 
     private fun row(text: String, soft: Boolean = false) = TerminalLinkRow(text, soft)

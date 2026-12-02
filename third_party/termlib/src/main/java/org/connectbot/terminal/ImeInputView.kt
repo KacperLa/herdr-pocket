@@ -195,11 +195,10 @@ internal class ImeInputView(
             outAttrs.initialSelStart = 0
             outAttrs.initialSelEnd = 0
         } else {
-            // Request a normal QWERTY layout while disabling autocorrect, word-level
-            // composition, and predictive suggestions across Android IMEs (Gboard and
-            // Samsung Keyboard ignore TYPE_TEXT_FLAG_NO_SUGGESTIONS on normal text).
+            // Request a normal QWERTY layout (without forcing a password number row) while
+            // suppressing autocorrect and predictive suggestions across Android IMEs.
             outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
-                InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
+                InputType.TYPE_TEXT_VARIATION_FILTER or
                 InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             outAttrs.initialSelStart = 0
             outAttrs.initialSelEnd = 0

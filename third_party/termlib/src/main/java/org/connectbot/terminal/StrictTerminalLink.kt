@@ -49,8 +49,10 @@ fun strictTerminalLinkAt(
 }
 
 /**
- * Look up a plain file:// URI or file path token at one actual cell, using the
- * same native soft-wrap and boundary rules as [strictTerminalLinkAt].
+ * Look up a plain file:// URI or file path token at one actual cell.
+ * Joins native soft-wrapped rows as well as TUI/multiplexer visually wrapped
+ * rows (including indented or box-bordered continuations) when the wrap
+ * boundary is unambiguous.
  */
 fun strictTerminalFileLinkAt(
     row: Int,
@@ -59,25 +61,303 @@ fun strictTerminalFileLinkAt(
     lineAt: (Int) -> TerminalLinkRow,
 ): StrictTerminalLink? {
     if (row !in 0 until lineCount || column < 0) return null
-    val selected = lineAt(row)
+    val rowCache = HashMap<Int, TerminalLinkRow>()
+    fun getRow(index: Int): TerminalLinkRow = rowCache.getOrPut(index) { lineAt(index) }
+
+    val selected = getRow(row)
     if (column !in selected.text.indices || !selected.text[column].fileTokenChar()) return null
 
-    val (chain, tapOffset) = terminalRowChain(row, column, lineCount, lineAt) ?: return null
-    var start = tapOffset
-    while (start > 0 && chain[start - 1].fileTokenChar()) start--
-    var end = tapOffset + 1
-    while (end < chain.length && chain[end].fileTokenChar()) end++
-    if (end - start > MAX_LINK_LENGTH) return null
-    if (start > 0 && !chain[start - 1].fileTokenBoundary()) return null
-    if (end == chain.length || !chain[end].fileTokenBoundary()) return null
+    var curStart = column
+    while (curStart > 0 && selected.text[curStart - 1].fileTokenChar()) curStart--
+    var curEnd = column + 1
+    while (curEnd < selected.text.length && selected.text[curEnd].fileTokenChar()) curEnd++
 
-    var trimEnd = end
-    while (trimEnd > start && chain[trimEnd - 1] in ".:") trimEnd--
-    if (tapOffset !in start until trimEnd) return null
-    val candidate = chain.substring(start, trimEnd)
+    val slices = ArrayDeque<FileTokenSlice>()
+    slices.addLast(FileTokenSlice(row, curStart, curEnd))
+    var totalLen = curEnd - curStart
+    if (totalLen > MAX_LINK_LENGTH) return null
+
+    while (slices.size < MAX_WRAP_ROWS) {
+        val first = slices.first()
+        if (first.row == 0) break
+        val prevIndex = first.row - 1
+        val prevRow = getRow(prevIndex)
+        val firstRow = getRow(first.row)
+        val prevSlice = if (prevRow.softWrapped) {
+            if (first.start != 0) null
+            else trailingFileToken(prevIndex, prevRow.text, prevRow.text.length, 0)
+        } else {
+            previousVisualWrapSlice(prevIndex, prevRow, firstRow, first)
+        } ?: break
+        totalLen += prevSlice.end - prevSlice.start
+        if (totalLen > MAX_LINK_LENGTH) return null
+        slices.addFirst(prevSlice)
+    }
+
+    run {
+        val first = slices.first()
+        if (first.row > 0 && first.start == 0) {
+            val prevRow = getRow(first.row - 1)
+            if (prevRow.softWrapped && prevRow.text.lastOrNull()?.fileTokenChar() == true) return null
+        }
+    }
+
+    while (slices.size < MAX_WRAP_ROWS) {
+        val last = slices.last()
+        val lastRow = getRow(last.row)
+        if (last.row == lineCount - 1) {
+            if (lastRow.softWrapped && last.end == lastRow.text.length) return null
+            break
+        }
+        val nextIndex = last.row + 1
+        val nextRow = getRow(nextIndex)
+        val nextSlice = if (lastRow.softWrapped) {
+            if (last.end != lastRow.text.length) null
+            else leadingFileToken(nextIndex, nextRow.text, 0)
+        } else {
+            nextVisualWrapSlice(lastRow, last, nextIndex, nextRow)
+        } ?: break
+        totalLen += nextSlice.end - nextSlice.start
+        if (totalLen > MAX_LINK_LENGTH) return null
+        slices.addLast(nextSlice)
+    }
+
+    val first = slices.first()
+    val firstRow = getRow(first.row)
+    if (first.start > 0 && !firstRow.text[first.start - 1].fileTokenBoundary()) return null
+
+    val last = slices.last()
+    val lastRow = getRow(last.row)
+    if (last.end == lastRow.text.length) {
+        if (lastRow.softWrapped) {
+            if (last.row == lineCount - 1) return null
+            val nextChar = getRow(last.row + 1).text.firstOrNull() ?: return null
+            if (!nextChar.fileTokenBoundary()) return null
+        } else if (last.row == lineCount - 1) {
+            return null
+        }
+    } else if (!lastRow.text[last.end].fileTokenBoundary()) {
+        return null
+    }
+
+    val joined = StringBuilder(totalLen)
+    var tapOffset = -1
+    for (slice in slices) {
+        val text = getRow(slice.row).text
+        if (slice.row == row) tapOffset = joined.length + (column - slice.start)
+        joined.append(text, slice.start, slice.end)
+    }
+    if (tapOffset < 0) return null
+
+    var trimEnd = joined.length
+    while (trimEnd > 0 && joined[trimEnd - 1] in ".:") trimEnd--
+    if (tapOffset !in 0 until trimEnd) return null
+    val candidate = joined.substring(0, trimEnd)
     if (!isTerminalFileLinkCandidate(candidate)) return null
-    return StrictTerminalLink(candidate, start, trimEnd)
+    return StrictTerminalLink(candidate, first.start, first.start + trimEnd)
 }
+
+private class FileTokenSlice(
+    row: Int,
+    start: Int,
+    end: Int,
+) {
+    val row: Int = row
+    val start: Int = start
+    val end: Int = end
+}
+
+private fun leadingFileToken(row: Int, text: String, start: Int): FileTokenSlice? {
+    if (start !in text.indices || !text[start].fileTokenChar()) return null
+    var end = start + 1
+    while (end < text.length && text[end].fileTokenChar()) end++
+    return FileTokenSlice(row, start, end)
+}
+
+private fun trailingFileToken(row: Int, text: String, end: Int, minStart: Int): FileTokenSlice? {
+    if (end <= minStart || end > text.length || !text[end - 1].fileTokenChar()) return null
+    var start = end - 1
+    while (start > minStart && text[start - 1].fileTokenChar()) start--
+    return FileTokenSlice(row, start, end)
+}
+
+private fun previousVisualWrapSlice(
+    prevIndex: Int,
+    prevRow: TerminalLinkRow,
+    nextRow: TerminalLinkRow,
+    nextSlice: FileTokenSlice,
+): FileTokenSlice? {
+    if (prevRow.softWrapped) return null
+    val nextLeftBorder = leadingPaneBorder(nextRow.text, nextSlice.start) ?: return null
+    if (nextLeftBorder >= 0 &&
+        (nextLeftBorder >= prevRow.text.length || prevRow.text[nextLeftBorder] != nextRow.text[nextLeftBorder])
+    ) return null
+    val nextRightBorder = enclosingRightBorder(nextRow.text, nextSlice.end)
+    val paneLimit = if (nextRightBorder >= 0) {
+        if (nextRightBorder >= prevRow.text.length || prevRow.text[nextRightBorder] != nextRow.text[nextRightBorder]) {
+            return null
+        }
+        nextRightBorder
+    } else {
+        prevRow.text.length
+    }
+    var prevEnd = paneLimit
+    while (prevEnd > nextLeftBorder + 1 && prevRow.text[prevEnd - 1].isBlankCell()) prevEnd--
+    val prevSlice = trailingFileToken(prevIndex, prevRow.text, prevEnd, nextLeftBorder + 1) ?: return null
+    return prevSlice.takeIf { canVisuallyWrap(prevRow.text, prevSlice, nextRow.text, nextSlice) }
+}
+
+private fun nextVisualWrapSlice(
+    prevRow: TerminalLinkRow,
+    prevSlice: FileTokenSlice,
+    nextIndex: Int,
+    nextRow: TerminalLinkRow,
+): FileTokenSlice? {
+    if (prevRow.softWrapped) return null
+    val prevRightEdge = trailingPaneRightEdge(prevRow.text, prevSlice.end) ?: return null
+    val prevLeftBorder = enclosingLeftBorder(prevRow.text, prevSlice.start)
+    if (prevLeftBorder >= 0 &&
+        (prevLeftBorder >= nextRow.text.length || nextRow.text[prevLeftBorder] != prevRow.text[prevLeftBorder])
+    ) return null
+    val paneLimit = if (prevRightEdge < prevRow.text.length) {
+        if (prevRightEdge >= nextRow.text.length || nextRow.text[prevRightEdge] != prevRow.text[prevRightEdge]) {
+            return null
+        }
+        prevRightEdge
+    } else {
+        nextRow.text.length
+    }
+    var nextStart = prevLeftBorder + 1
+    while (nextStart < paneLimit && nextRow.text[nextStart].isBlankCell()) nextStart++
+    if (nextStart >= paneLimit) return null
+    val nextSlice = leadingFileToken(nextIndex, nextRow.text, nextStart) ?: return null
+    return nextSlice.takeIf { canVisuallyWrap(prevRow.text, prevSlice, nextRow.text, nextSlice) }
+}
+
+private fun canVisuallyWrap(
+    prevText: String,
+    prevSlice: FileTokenSlice,
+    nextText: String,
+    nextSlice: FileTokenSlice,
+): Boolean {
+    val prevLeftBorder = enclosingLeftBorder(prevText, prevSlice.start)
+    val nextLeftBorder = leadingPaneBorder(nextText, nextSlice.start) ?: return false
+    if (prevLeftBorder != nextLeftBorder) return false
+    if (prevLeftBorder >= 0 && prevText[prevLeftBorder] != nextText[nextLeftBorder]) return false
+
+    val prevRightEdge = trailingPaneRightEdge(prevText, prevSlice.end) ?: return false
+    val nextRightBorder = enclosingRightBorder(nextText, nextSlice.end)
+    val prevRightBorder = if (prevRightEdge < prevText.length) prevRightEdge else -1
+    if (prevRightBorder != nextRightBorder) return false
+    if (prevRightBorder >= 0 && prevText[prevRightBorder] != nextText[nextRightBorder]) return false
+
+    val paneStart = prevLeftBorder + 1
+    val paneWidth = prevRightEdge - paneStart
+    if (paneWidth <= 0) return false
+
+    var prevContentStart = paneStart
+    while (prevContentStart < prevSlice.start && prevText[prevContentStart].isBlankCell()) prevContentStart++
+    val maxIndent = maxOf(prevSlice.start, prevContentStart + 4)
+    if (nextSlice.start > maxIndent) return false
+
+    val prevToken = prevText.substring(prevSlice.start, prevSlice.end)
+    val nextToken = nextText.substring(nextSlice.start, nextSlice.end)
+    if (prevToken.isEmpty() || nextToken.isEmpty()) return false
+
+    val trailingGap = prevRightEdge - prevSlice.end
+    val usedWidth = prevSlice.end - paneStart
+    val prevCompleteEnd = prevTokenHasCompleteEnd(prevToken)
+    val fitsWrapGeometry = when {
+        trailingGap <= 2 -> true
+        trailingGap <= 4 && (('/' in prevToken && !prevCompleteEnd) || prevToken.endsWith('/') ||
+            nextToken.startsWith(':') || nextToken.startsWith("#L")) -> true
+        prevToken.endsWith('/') && prevToken.indexOf('/') < prevToken.lastIndex &&
+            usedWidth >= paneWidth / 2 && trailingGap < nextToken.length + 1 -> true
+        prevToken.endsWith('-') && '/' in prevToken &&
+            usedWidth >= paneWidth / 2 && trailingGap < nextToken.length + 1 -> true
+        else -> false
+    }
+    if (!fitsWrapGeometry) return false
+
+    if (nextToken.startsWith("./") || nextToken.startsWith("file://", ignoreCase = true) || "://" in nextToken) {
+        return false
+    }
+    if ("://" in prevToken && !prevToken.startsWith("file://", ignoreCase = true)) return false
+
+    if (prevToken.endsWith(':')) {
+        val fileSchemeBreak = prevToken.equals("file:", ignoreCase = true) && nextToken.startsWith("//")
+        val lineNumberBreak = ('/' in prevToken || hasRecognizedExtension(prevToken.dropLast(1))) &&
+            nextToken[0].isDigit()
+        if (!fileSchemeBreak && !lineNumberBreak) return false
+    }
+    if (prevToken.endsWith('.') && prevToken != ".") {
+        if (prevTokenHasCompleteEnd(prevToken.dropLast(1))) return false
+        if ('/' in nextToken || (!nextToken[0].isLowerCase() && !nextToken[0].isDigit())) return false
+    }
+    if (nextToken.startsWith('/')) {
+        val prevIsPrefix = '/' in prevToken || prevToken == "." || prevToken.equals("file:", ignoreCase = true)
+        if (!prevIsPrefix || prevCompleteEnd || trailingGap > 2) return false
+    }
+    if (prevToken.all { it.isLetter() } && isTerminalFileLinkCandidate(nextToken)) {
+        return false
+    }
+    if (prevCompleteEnd) {
+        val isLineSuffix = nextToken.startsWith(':') || nextToken.startsWith("#L")
+        val isTinyExtensionTail = trailingGap <= 2 && '/' !in nextToken && !nextToken.startsWith('.') &&
+            !hasRecognizedExtension(nextToken) && nextToken.length <= 4 &&
+            nextToken.all { it.isLetterOrDigit() || it == ':' || it == '#' }
+        if (!isLineSuffix && !isTinyExtensionTail) return false
+    }
+    return true
+}
+
+private fun prevTokenHasCompleteEnd(token: String): Boolean {
+    if (FILE_LINE_SUFFIX.containsMatchIn(token)) return true
+    val lastSegment = token.substringAfterLast('/')
+    return hasRecognizedExtension(lastSegment)
+}
+
+private fun leadingPaneBorder(text: String, tokenStart: Int): Int? {
+    var i = tokenStart - 1
+    while (i >= 0 && text[i].isBlankCell()) i--
+    return when {
+        i < 0 -> -1
+        text[i].isVerticalBoxBorder() -> i
+        else -> null
+    }
+}
+
+private fun enclosingLeftBorder(text: String, col: Int): Int {
+    var i = col - 1
+    while (i >= 0) {
+        if (text[i].isVerticalBoxBorder()) return i
+        i--
+    }
+    return -1
+}
+
+private fun trailingPaneRightEdge(text: String, tokenEnd: Int): Int? {
+    var i = tokenEnd
+    while (i < text.length && text[i].isBlankCell()) i++
+    return when {
+        i == text.length -> text.length
+        text[i].isVerticalBoxBorder() -> i
+        else -> null
+    }
+}
+
+private fun enclosingRightBorder(text: String, col: Int): Int {
+    var i = col
+    while (i < text.length) {
+        if (text[i].isVerticalBoxBorder()) return i
+        i++
+    }
+    return -1
+}
+
+private fun Char.isBlankCell() = this == ' ' || this == '\u0000'
+
+private fun Char.isVerticalBoxBorder() = this in "│┃║┆┇┊┋"
 
 private fun terminalRowChain(
     row: Int,
@@ -175,4 +455,4 @@ private fun Char.fileTokenChar() =
     this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9' || this in "/._-+~@:#%"
 
 private fun Char.fileTokenBoundary() =
-    this == '\u0000' || isWhitespace() || this in "<>\"'{}[]()|`“”‘’,;!?="
+    this == '\u0000' || isWhitespace() || this in "<>\"'{}[]()|`“”‘’,;!?=*" || this in '\u2500'..'\u257F'
