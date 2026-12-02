@@ -107,6 +107,7 @@ internal data class AgentFilePreview(
     val name: String,
     val text: String,
     val truncated: Boolean = false,
+    val initialLine: Int? = null,
 )
 
 internal data class AgentFileImagePreview(val name: String, val bitmap: Bitmap)
@@ -133,6 +134,7 @@ internal data class AgentFilesUiState(
     val newFolderPrompt: AgentNewFolderPrompt? = null,
     val creatingFolder: Boolean = false,
     val folderMessage: String? = null,
+    val diff: AgentGitDiffUiState? = null,
 )
 
 @Composable
@@ -162,6 +164,7 @@ internal fun AgentMenuScreen(
     onEditName: () -> Unit,
     onRefresh: () -> Unit,
     onOpenFiles: () -> Unit,
+    onOpenDiff: () -> Unit,
     onBack: () -> Unit,
     typeOverride:String?=null,
     backLabel:String?=null,
@@ -243,39 +246,73 @@ internal fun AgentMenuScreen(
                     }
                 }
                 val cardColor = scheme.onSurface
-                Surface(
-                    onClick = onOpenFiles,
-                    enabled = !refreshing,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor = cardColor,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                Column(
+                    Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Row(
-                        Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    Surface(
+                        onClick = onOpenFiles,
+                        enabled = !refreshing,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = cardColor,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     ) {
-                        Canvas(Modifier.size(26.dp)) {
-                            val h = size.height
-                            val w = size.width
-                            val folder = Path().apply {
-                                moveTo(w * .10f, h * .77f)
-                                lineTo(w * .10f, h * .27f)
-                                lineTo(w * .40f, h * .27f)
-                                lineTo(w * .50f, h * .39f)
-                                lineTo(w * .90f, h * .39f)
-                                lineTo(w * .90f, h * .77f)
-                                close()
+                        Row(
+                            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Canvas(Modifier.size(26.dp)) {
+                                val h = size.height
+                                val w = size.width
+                                val folder = Path().apply {
+                                    moveTo(w * .10f, h * .77f)
+                                    lineTo(w * .10f, h * .27f)
+                                    lineTo(w * .40f, h * .27f)
+                                    lineTo(w * .50f, h * .39f)
+                                    lineTo(w * .90f, h * .39f)
+                                    lineTo(w * .90f, h * .77f)
+                                    close()
+                                }
+                                drawPath(folder, cardColor, style = Stroke(2.dp.toPx(), join = StrokeJoin.Round))
                             }
-                            drawPath(folder, cardColor, style = Stroke(2.dp.toPx(), join = StrokeJoin.Round))
+                            Text(
+                                stringResource(R.string.agent_files_title),
+                                style = MaterialTheme.typography.titleLarge,
+                                modifier = Modifier.weight(1f),
+                            )
                         }
-                        Text(
-                            stringResource(R.string.agent_files_title),
-                            style = MaterialTheme.typography.titleLarge,
-                            modifier = Modifier.weight(1f),
-                        )
+                    }
+                    Surface(
+                        onClick = onOpenDiff,
+                        enabled = !refreshing,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = cardColor,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Canvas(Modifier.size(26.dp)) {
+                                val h = size.height
+                                val w = size.width
+                                val stroke = 2.dp.toPx()
+                                drawLine(cardColor, Offset(w * .24f, h * .34f), Offset(w * .76f, h * .34f), stroke, StrokeCap.Round)
+                                drawLine(cardColor, Offset(w * .50f, h * .14f), Offset(w * .50f, h * .54f), stroke, StrokeCap.Round)
+                                drawLine(cardColor, Offset(w * .24f, h * .76f), Offset(w * .76f, h * .76f), stroke, StrokeCap.Round)
+                            }
+                            Text(
+                                stringResource(R.string.agent_files_git_diff),
+                                style = MaterialTheme.typography.titleLarge,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
             }
@@ -306,8 +343,12 @@ internal fun AgentFilesExplorer(
     onNewFolder: () -> Unit,
     onConfirmNewFolder: (AgentNewFolderPrompt, String) -> Unit,
     onCancelNewFolder: (AgentNewFolderPrompt) -> Unit,
+    onOpenDiff: () -> Unit,
+    onSelectDiffMode: (GitDiffMode) -> Unit,
+    onRetryDiff: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val diff = state.diff
     val preview = state.preview
     val image = state.image
     val unrenderableName = state.unrenderableName
@@ -317,8 +358,11 @@ internal fun AgentFilesExplorer(
     }
     var wrap by remember(viewerPreferences) { mutableStateOf(viewerPreferences.wrap()) }
     var lineNumbers by remember(viewerPreferences) { mutableStateOf(viewerPreferences.lineNumbers()) }
+    var expandDiffAll by remember(diff?.folder, diff?.mode) { mutableIntStateOf(0) }
+    var collapseDiffAll by remember(diff?.folder, diff?.mode) { mutableIntStateOf(0) }
     val folder = state.folder
     val title = when {
+        diff != null -> stringResource(R.string.agent_files_git_diff)
         preview != null -> displayFileName(preview.name)
         image != null -> displayFileName(image.name)
         unrenderableName != null -> displayFileName(unrenderableName)
@@ -326,7 +370,7 @@ internal fun AgentFilesExplorer(
         else -> stringResource(R.string.agent_files_title)
     }
     val previewName = preview?.name ?: image?.name ?: unrenderableName
-    val isDirectoryTitle = preview == null && image == null && unrenderableName == null && folder != null
+    val isDirectoryTitle = diff == null && preview == null && image == null && unrenderableName == null && folder != null
     val canUseEntries = !state.loading && !state.uploading && !state.deleting && !state.creatingFolder &&
         state.deletePrompt == null && state.newFolderPrompt == null
     val showUp = isDirectoryTitle && state.canGoBack && canUseEntries && state.error == null
@@ -385,6 +429,25 @@ internal fun AgentFilesExplorer(
     ) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             val previewAction: (@Composable () -> Unit)? = when {
+                diff != null -> {
+                    {
+                        key(diff.folder) {
+                            DiffOptionsMenu(
+                                loading = diff.loading,
+                                copyPath = AgentFiles.clipboardPath(diff.folder),
+                                wrap = wrap,
+                                onWrapChange = {
+                                    wrap = it
+                                    viewerPreferences.setWrap(it)
+                                },
+                                hasFiles = diff.summary?.let { it.files.isNotEmpty() || it.untracked.isNotEmpty() } == true,
+                                onRefresh = onRetryDiff,
+                                onExpandAll = { expandDiffAll++ },
+                                onCollapseAll = { collapseDiffAll++ },
+                            )
+                        }
+                    }
+                }
                 previewName != null && !state.loading && state.error == null -> {
                     {
                         key(folder, previewName) {
@@ -411,7 +474,7 @@ internal fun AgentFilesExplorer(
                     { key(folder) {
                         FilesFolderOptions(
                             enabled = canUseEntries, copyPath = AgentFiles.clipboardPath(folder),
-                            onUpload = onUpload, onNewFolder = onNewFolder,
+                            onGitDiff = onOpenDiff, onUpload = onUpload, onNewFolder = onNewFolder,
                         )
                     } }
                 }
@@ -450,6 +513,15 @@ internal fun AgentFilesExplorer(
                 }
             }
             when {
+                diff != null -> AgentGitDiffView(
+                    state = diff,
+                    wrap = wrap,
+                    expandAllSignal = expandDiffAll,
+                    collapseAllSignal = collapseDiffAll,
+                    onSelectMode = onSelectDiffMode,
+                    onRetry = onRetryDiff,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
                 state.loading -> AgentFilesStatus(
                     message = stringResource(R.string.agent_files_loading),
                     busy = true,
@@ -536,12 +608,22 @@ internal fun AgentFilesExplorer(
 }
 
 @Composable
-private fun FilesFolderOptions(enabled: Boolean, copyPath: String?, onUpload: () -> Unit, onNewFolder: () -> Unit) {
+private fun FilesFolderOptions(
+    enabled: Boolean,
+    copyPath: String?,
+    onGitDiff: () -> Unit,
+    onUpload: () -> Unit,
+    onNewFolder: () -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
     Box {
         OverflowDotsButton(48.dp, stringResource(R.string.agent_files_folder_options), { open = true }, enabled)
         PocketMenu(expanded = open && enabled, onDismissRequest = { open = false }) {
             copyPath?.let { CopyPathMenuItem(it) { open = false } }
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.agent_files_git_diff)) },
+                onClick = { open = false; onGitDiff() },
+            )
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.agent_files_upload_menu)) },
                 onClick = { open = false; onUpload() },
@@ -550,6 +632,49 @@ private fun FilesFolderOptions(enabled: Boolean, copyPath: String?, onUpload: ()
                 text = { Text(stringResource(R.string.agent_files_new_folder)) },
                 onClick = { open = false; onNewFolder() },
             )
+        }
+    }
+}
+
+@Composable
+private fun DiffOptionsMenu(
+    loading: Boolean,
+    copyPath: String?,
+    wrap: Boolean,
+    onWrapChange: (Boolean) -> Unit,
+    hasFiles: Boolean,
+    onRefresh: () -> Unit,
+    onExpandAll: () -> Unit,
+    onCollapseAll: () -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        OverflowDotsButton(48.dp, stringResource(R.string.agent_files_diff_options), { open = true })
+        PocketMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.agent_files_diff_refresh)) },
+                onClick = { open = false; onRefresh() },
+                enabled = !loading,
+                modifier = Modifier.heightIn(min = 48.dp),
+            )
+            PreviewToggle(stringResource(R.string.agent_files_wrap), wrap, onWrapChange)
+            if (hasFiles) {
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.agent_files_diff_expand_all)) },
+                    onClick = { open = false; onExpandAll() },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.agent_files_diff_collapse_all)) },
+                    onClick = { open = false; onCollapseAll() },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                )
+            }
+            copyPath?.let {
+                HorizontalDivider()
+                CopyPathMenuItem(it) { open = false }
+            }
         }
     }
 }
@@ -709,9 +834,12 @@ private fun TextFilePreview(
             }
         }
     }
-    val sourceStarts = remember(text, lineNumbers) {
-        if (lineNumbers) previewSourceLineStarts(text) else IntArray(0)
+    val allSourceStarts = remember(text, lineNumbers, preview.initialLine) {
+        if (lineNumbers || preview.initialLine != null) previewSourceLineStarts(text) else IntArray(0)
     }
+    val sourceStarts = if (lineNumbers) allSourceStarts else IntArray(0)
+    val targetLineIndex = preview.initialLine?.takeIf { it >= 1 }?.let { it - 1 }?.takeIf { it in allSourceStarts.indices }
+    val targetHighlight = if (darkSurface) Color(0xFF1A2A3D) else Color(0xFFE3F2FD)
     val plainStyle = MaterialTheme.typography.bodyLarge.copy(
         fontFamily = FontFamily.Monospace,
         lineBreak = LineBreak.Simple,
@@ -720,6 +848,17 @@ private fun TextFilePreview(
     val horizontal = rememberScrollState()
     var viewportHeight by remember { mutableIntStateOf(0) }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var jumpedToInitialLine by remember(preview.name, text, preview.initialLine) { mutableStateOf(false) }
+    LaunchedEffect(layout, viewportHeight, targetLineIndex) {
+        val rendered = layout ?: return@LaunchedEffect
+        val lineIndex = targetLineIndex ?: return@LaunchedEffect
+        if (jumpedToInitialLine || viewportHeight <= 0) return@LaunchedEffect
+        val offset = allSourceStarts[lineIndex].coerceAtMost(text.length)
+        val visualLine = rendered.getLineForOffset(offset)
+        val targetTop = rendered.getLineTop(visualLine)
+        vertical.scrollTo((targetTop - viewportHeight * 0.2f).coerceAtLeast(0f).toInt())
+        jumpedToInitialLine = true
+    }
     val density = LocalDensity.current
     val gutterColor = MaterialTheme.colorScheme.onSurfaceVariant
     val fontPixels = with(density) { plainStyle.fontSize.toPx() }
@@ -752,6 +891,21 @@ private fun TextFilePreview(
                 Modifier.fillMaxWidth().onSizeChanged { viewportHeight = it.height }
                     .verticalScroll(vertical).drawBehind {
                         val rendered = layout ?: return@drawBehind
+                        if (targetLineIndex != null) {
+                            val startOffset = allSourceStarts[targetLineIndex].coerceAtMost(text.length)
+                            val endOffset = if (targetLineIndex + 1 < allSourceStarts.size) {
+                                (allSourceStarts[targetLineIndex + 1] - 1).coerceAtLeast(startOffset)
+                            } else text.length
+                            val firstVisual = rendered.getLineForOffset(startOffset)
+                            val lastVisual = rendered.getLineForOffset(endOffset.coerceAtMost(text.length))
+                            val bandTop = rendered.getLineTop(firstVisual)
+                            val bandHeight = (rendered.getLineBottom(lastVisual) - bandTop).coerceAtLeast(0f)
+                            drawRect(
+                                color = targetHighlight,
+                                topLeft = Offset(0f, bandTop),
+                                size = androidx.compose.ui.geometry.Size(size.width, bandHeight),
+                            )
+                        }
                         if (sourceStarts.isEmpty()) return@drawBehind
                         val top = vertical.value.toFloat()
                         val bottom = top + viewportHeight

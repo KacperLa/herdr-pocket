@@ -15,6 +15,7 @@ internal sealed interface SftpRead {
     data class Preview(val text: String, val truncated: Boolean) : SftpRead
     data class Image(val bytes: ByteArray) : SftpRead
     data object Unrenderable : SftpRead
+    data class OpenedFile(val root: String, val folder: String, val content: SftpRead) : SftpRead
     data class Failure(val message: String) : SftpRead
 }
 
@@ -50,38 +51,61 @@ internal class AgentSftp(private val channel: ChannelSftp) {
         val attributes = channel.lstat(literal)
         if (preview) {
             if (!attributes.isReg) throw Unavailable()
-            val bytes = channel.get(literal).buffered().use { input ->
-                val prefix = input.readNBytes(16)
-                val image = knownRasterHeader(prefix)
-                if (image && attributes.size !in 1..IMAGE_LIMIT.toLong()) return SftpRead.Unrenderable
-                val limit = if (image) IMAGE_LIMIT else PREVIEW_LIMIT
-                val out = ByteArrayOutputStream()
-                out.write(prefix)
-                val buffer = ByteArray(8192)
-                while (out.size() <= limit) {
-                    val n = input.read(buffer, 0, minOf(buffer.size, limit + 1 - out.size()))
-                    if (n <= 0) break
-                    out.write(buffer, 0, n)
-                }
-                val sample = out.toByteArray()
-                if (image) return if (sample.size <= limit && sample.size.toLong() == attributes.size)
-                    SftpRead.Image(sample) else SftpRead.Unrenderable
-                sample
-            }
-            val truncated = bytes.size > PREVIEW_LIMIT
-            val length = minOf(bytes.size, PREVIEW_LIMIT)
-            // Decode UTF-8 strictly. A bounded sample may end during a multibyte character.
-            val decoded = if (bytes.any { it == 0.toByte() }) null else
-                (0..if (truncated) 3 else 0).firstNotNullOfOrNull { trim ->
-                    runCatching { Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes, 0, length - trim)).toString() }.getOrNull()
-                }
-            if (decoded == null || decoded.any { it.isISOControl() && it !in "\t\r\n" }) {
-                return SftpRead.Unrenderable
-            }
-            return SftpRead.Preview(decoded, truncated)
+            return readPreview(literal, attributes)
         }
-
         if (!attributes.isDir) throw Unavailable()
+        return readFolder(base, physical, literal)
+    }
+
+    /** Opens a target whose type (file or folder) is determined remotely from lstat. */
+    fun openTarget(root: String, parts: List<String>, canonical: Boolean): SftpRead {
+        if (parts.isEmpty()) return read(root, emptyList(), preview = false, canonical = canonical)
+        val (base, physical) = resolve(root, parts, canonical)
+        val literal = AgentFiles.literal(physical)
+        val attributes = channel.lstat(literal)
+        return when {
+            attributes.isDir -> readFolder(base, physical, literal)
+            attributes.isReg -> {
+                val parent = physical.substringBeforeLast('/').ifEmpty { "/" }
+                SftpRead.OpenedFile(base, parent, readPreview(literal, attributes))
+            }
+            else -> throw Unavailable()
+        }
+    }
+
+    private fun readPreview(literal: String, attributes: com.jcraft.jsch.SftpATTRS): SftpRead {
+        val bytes = channel.get(literal).buffered().use { input ->
+            val prefix = input.readNBytes(16)
+            val image = knownRasterHeader(prefix)
+            if (image && attributes.size !in 1..IMAGE_LIMIT.toLong()) return SftpRead.Unrenderable
+            val limit = if (image) IMAGE_LIMIT else PREVIEW_LIMIT
+            val out = ByteArrayOutputStream()
+            out.write(prefix)
+            val buffer = ByteArray(8192)
+            while (out.size() <= limit) {
+                val n = input.read(buffer, 0, minOf(buffer.size, limit + 1 - out.size()))
+                if (n <= 0) break
+                out.write(buffer, 0, n)
+            }
+            val sample = out.toByteArray()
+            if (image) return if (sample.size <= limit && sample.size.toLong() == attributes.size)
+                SftpRead.Image(sample) else SftpRead.Unrenderable
+            sample
+        }
+        val truncated = bytes.size > PREVIEW_LIMIT
+        val length = minOf(bytes.size, PREVIEW_LIMIT)
+        // Decode UTF-8 strictly. A bounded sample may end during a multibyte character.
+        val decoded = if (bytes.any { it == 0.toByte() }) null else
+            (0..if (truncated) 3 else 0).firstNotNullOfOrNull { trim ->
+                runCatching { Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes, 0, length - trim)).toString() }.getOrNull()
+            }
+        if (decoded == null || decoded.any { it.isISOControl() && it !in "\t\r\n" }) {
+            return SftpRead.Unrenderable
+        }
+        return SftpRead.Preview(decoded, truncated)
+    }
+
+    private fun readFolder(base: String, physical: String, literal: String): SftpRead {
         val items = ArrayList<SftpRead.Entry>()
         var seen = 0
         channel.ls(literal) { entry ->

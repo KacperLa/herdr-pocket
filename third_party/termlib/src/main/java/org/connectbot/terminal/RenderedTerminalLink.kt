@@ -103,6 +103,9 @@ internal class TerminalLinkFrames {
         val link = strictTerminalLinkAt(absolute, col, state.totalLines) {
             val l = state.getLine(it)
             TerminalLinkRow(l.linkColumnText, l.softWrapped)
+        } ?: strictTerminalFileLinkAt(absolute, col, state.totalLines) {
+            val l = state.getLine(it)
+            TerminalLinkRow(l.linkColumnText, l.softWrapped)
         } ?: return null
         return RenderedTerminalLink(link.url, false, view, line, row, link.start, link.endExclusive)
     }

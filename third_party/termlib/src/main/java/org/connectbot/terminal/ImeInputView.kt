@@ -80,6 +80,9 @@ internal class ImeInputView(
     init {
         isFocusable = true
         isFocusableInTouchMode = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
+        }
     }
 
     var isComposeModeActive: Boolean = false
@@ -192,9 +195,11 @@ internal class ImeInputView(
             outAttrs.initialSelStart = 0
             outAttrs.initialSelEnd = 0
         } else {
-            // Give the system keyboard the regular text layout without a predictive
-            // editor or any editable history for an IME to rewrite on the remote PTY.
-            outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            // Request a normal QWERTY layout (without forcing a password number row) while
+            // suppressing autocorrect and predictive suggestions across Android IMEs.
+            outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_VARIATION_FILTER or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             outAttrs.initialSelStart = 0
             outAttrs.initialSelEnd = 0
         }
