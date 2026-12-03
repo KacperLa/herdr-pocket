@@ -69,6 +69,7 @@ internal class PocketLiveVoice(
         var engine:LiveVoiceEngine?=null
         var job:Job?=null
         var request:Job?=null
+        var livePreambleSent=false
         val delegations=LiveDelegationLedger()
     }
     private val diagnostics=LiveDiagnostics()
@@ -343,7 +344,7 @@ internal class PocketLiveVoice(
                 return@launch
             }
             ensure(active)
-            val prompt=LucidVoicePrompt.fromTranscript(snapshot)
+            val prompt=LucidVoicePrompt.fromTranscript(snapshot,continued=active.livePreambleSent)
             if(prompt==null) {
                 diagnostics.handoffRejected(LiveHandoffPolicy.Rejection.INVALID_PROMPT)
                 say(active,id,"The voice request was invalid or too long. Nothing was sent.")
@@ -413,6 +414,7 @@ internal class PocketLiveVoice(
                     }
                 }
             } catch(stopped:LucidVoiceLink.TurnStopped) {
+                active.livePreambleSent=true
                 sharingProgress.set(false)
                 stopNotice?.join()
                 reportTermination(active,id,afterToolRejection=false)
@@ -425,6 +427,7 @@ internal class PocketLiveVoice(
                 say(active,id,"Pocket could not verify a completed Lucid reply. Check Lucid chat before trying again.")
                 return
             }
+            active.livePreambleSent=true
             val reply=completion.text
             if(reply==null) {
                 reportTermination(active,id,afterToolRejection=true)
