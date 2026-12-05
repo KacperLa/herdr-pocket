@@ -15,8 +15,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.DocumentsContract
-import android.webkit.MimeTypeMap
 import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -108,9 +106,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.connectbot.terminal.*
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.io.FileNotFoundException
-import java.io.IOException
 import kotlin.math.abs
 import kotlin.math.ceil
 
@@ -180,7 +176,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         demo=false
         clearRetainedOutput()
         watchNotice=null
-        filesUploadNotice=null
+        files.clearUploadNotice()
         nextRosterNotice=null
         interruptedRosterNotice=null
         replaceEmulator()
@@ -705,8 +701,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
 
     private fun suspendCurrentTerminal() {
         liveVoice.stop()
-        FilesUploadInterruption.onConnectionLoss(activeUpload!=null,activeUpload?.request!=null)
-            ?.let {filesUploadNotice=it}
+        files.connectionLostNotice()
         dismissAgentMenu()
         if(terminalVisible && !demo && displayedPty!=null) retainedTerminal=true
         clearRetainedOutput()
@@ -979,7 +974,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             status.state==ConnectionState.TERMINAL && ssh.terminalIdentity()===it}
     internal val liveVoice by lazy {
         PocketLiveVoice(getApplication<Application>(),prefs,viewModelScope) {
-            lucidRoute?.takeIf {currentLucid(it) && !agentMenuOpen && filesUi==null && lucidVoiceLink.available}
+            lucidRoute?.takeIf {currentLucid(it) && !agentMenuOpen && !files.isOpen && lucidVoiceLink.available}
                 ?.let {LucidLiveAnchor(it,lucidVoiceLink)}
         }
     }
@@ -1167,7 +1162,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         pendingWatchTerminal=null
         val liveScope=activeWatchScope()
         if(canSwitchAgents && liveScope==target.scope && !switchBusy && renamingAgent==null) {
-            if(filesUi?.let {it.downloading || it.uploading || it.deleting || it.creatingFolder}==true) {
+            if(files.isBusy) {
                 watchNotice="Finish or cancel the file transfer before switching agents."
                 return
             }
@@ -1296,8 +1291,6 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
 
     internal var agentMenuOpen by mutableStateOf(false)
         private set
-    internal var filesUi by mutableStateOf<AgentFilesUiState?>(null)
-        private set
     internal var agentSettingsOpen by mutableStateOf(false)
         private set
     internal var activeAgentDetails by mutableStateOf<CoreSession?>(null)
@@ -1318,7 +1311,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     private var agentSettingsWork:AgentSettingsWork?=null
 
     private fun currentAgentSettings(route:AgentSettingsRoute):Boolean =
-        agentSettingsRoute===route && agentSettingsOpen && agentMenuOpen && filesUi==null &&
+        agentSettingsRoute===route && agentSettingsOpen && agentMenuOpen && !files.isOpen &&
             (route.lucid?.let(::currentLucid) ?:
                 (displayedPty===route.pty && speechTerminalIdentity()===route.pty &&
                     activeCoreAddress==route.address && resume===route.terminal && route.terminal?.address==route.address))
@@ -1331,7 +1324,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun openAgentSettings() {
-        if(!agentMenuOpen || agentSettingsOpen || filesUi!=null) return
+        if(!agentMenuOpen || agentSettingsOpen || files.isOpen) return
         val lucid=lucidRoute?.takeIf(::currentLucid)
         val route=if(lucid!=null) AgentSettingsRoute(lucid.transport,lucid.location.terminalId,AgentBackend.TUI,lucid.session,lucid=lucid)
         else {
@@ -1457,59 +1450,19 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private class FilesRoute(val pty: Any, val address: String, val session: String?,val lucid:LucidRoute?=null)
-    private data class FilesRead(
-        val parts: List<String>,
-        val preview: Boolean = false,
-        val autoDetect: Boolean = false,
-        val initialLine: Int? = null,
-    )
-    private var filesRoute: FilesRoute? = null
-    private var filesLookup: Long? = null
-    private var filesRequest: SshSession.FileRequest? = null
-    private var filesRoot: String? = null
-    private var filesFolder = emptyList<String>()
-    private var filesFolderLoaded = false
-    private var pendingFilesLink: TerminalFileLink? = null
-    private var pendingFilesDiff = false
-    private var filesLastRead = FilesRead(emptyList())
-    private var downloadableFile: FilesRead? = null
-    private class FileDownload(
-        val route:FilesRoute,
-        val root:String,
-        val file:FilesRead,
-    ) {
-        val gate=FileSaveGate()
-        var request:SshSession.FileRequest?=null
-        var stage:File?=null
-        var target:Uri?=null
-        var copying=false
-        var cleanupStarted=false
+    private fun currentFilesRoute(route:FilesRoute):Boolean {
+        val lucid=route.lucid as? LucidRoute
+        return if(lucid!=null) currentLucid(lucid) else
+            (activeCoreAddress == route.address && displayedPty === route.pty &&
+                ssh.terminalIdentity() === route.pty && resume?.backend == AgentBackend.TUI &&
+                resume?.tuiSession == route.session)
     }
-    private var downloadPicker:FileDownload?=null
-    private var activeDownload:FileDownload?=null
-    private class FileUpload(val route:FilesRoute,val anchor:FilesUploadAnchor) {
-        var request:SshSession.FileRequest?=null
-        var foregroundLease:Long?=null
-        var pickerLaunched=false
+
+    private fun filesRootFor(route:FilesRoute,stdout:String):String? {
+        val lucid=route.lucid as? LucidRoute
+        if(lucid!=null && AgentBackend.TUI.parse(stdout).none {it.tuiLocation==lucid.location}) return null
+        return AgentFiles.root(stdout,route.address)
     }
-    // Keep the picker slot until Android answers, even if Files was closed meanwhile.
-    private var uploadPicker:FileUpload?=null
-    private var activeUpload:FileUpload?=null
-    internal var filesUploadNotice by mutableStateOf<FilesUploadInterruption?>(null)
-        private set
-
-    internal fun clearFilesUploadNotice() {filesUploadNotice=null}
-
-    private class FilesDelete(val route:FilesRoute,val anchor:FilesUploadAnchor,
-        val entry:AgentFileEntry,val prompt:AgentFileDeletePrompt)
-    private var pendingFilesDelete:FilesDelete?=null
-    private var filesDeleteRequest:SshSession.FileRequest?=null
-
-    private class FilesMkdir(val route:FilesRoute,val anchor:FilesUploadAnchor,val prompt:AgentNewFolderPrompt)
-    private var pendingFilesMkdir:FilesMkdir?=null
-    private var filesMkdirRequest:SshSession.FileRequest?=null
-    private var filesDiffLookup:Long?=null
 
     internal fun openAgentMenu() {
         if (lucidRoute?.let(::currentLucid)==true || canSwitchAgents && terminalVisible && !showAgentSwitcher) {
@@ -1521,739 +1474,44 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
 
     internal fun dismissAgentMenu() {
         clearAgentSettings()
-        closeFiles()
+        files.close()
         agentMenuOpen = false
     }
 
     internal fun canOpenTerminalFileLinks(): Boolean =
         resume?.backend == AgentBackend.TUI && activeCoreAddress != null &&
-            speechTerminalIdentity() != null && filesUi == null
+            speechTerminalIdentity() != null && !files.isOpen
 
     internal fun openTerminalFileLink(link: TerminalFileLink) {
-        if (filesUi != null) return
+        if (files.isOpen) return
         val target = resume
         val address = activeCoreAddress
         val pty = speechTerminalIdentity()
         if (target?.backend != AgentBackend.TUI || address == null || pty == null) return
         liveVoice.stop()
-        filesRoute = FilesRoute(pty, address, target.tuiSession)
-        pendingFilesLink = link
-        filesFolderLoaded = false
-        filesUi = AgentFilesUiState(loading = true)
-        resolveFilesRoot()
+        files.open(FilesRoute(pty, address, target.tuiSession), FilesIntent.Link(link))
     }
 
     internal fun openAgentFiles() {
-        openAgentFilesRoot(startDiff = false)
+        openAgentFiles(FilesIntent.Folder)
     }
 
     internal fun openAgentDiff() {
-        openAgentFilesRoot(startDiff = true)
+        openAgentFiles(FilesIntent.Diff)
     }
 
-    private fun openAgentFilesRoot(startDiff: Boolean) {
-        if (!agentMenuOpen || agentSettingsLoading || filesUi != null) return
+    private fun openAgentFiles(intent:FilesIntent) {
+        if (!agentMenuOpen || agentSettingsLoading || files.isOpen) return
         val lucid=lucidRoute?.takeIf(::currentLucid)
-        filesRoute=if(lucid!=null) FilesRoute(lucid.transport,lucid.location.terminalId,lucid.session,lucid)
-        else {
-            val target = resume
-            val address = activeCoreAddress
-            val pty = speechTerminalIdentity()
-            if (target?.backend != AgentBackend.TUI || address == null || pty == null) {
-                filesUi = if (startDiff) {
-                    AgentFilesUiState(diff = AgentGitDiffUiState(folder = "", loading = false,
-                        error = "Git diff needs a connected Herdr TUI terminal.", canRetry = false))
-                } else {
-                    AgentFilesUiState(error = "Files needs a connected Herdr TUI terminal.", canRetry = false)
-                }
-                return
-            }
-            FilesRoute(pty,address,target.tuiSession)
-        }
-        filesFolderLoaded = false
-        pendingFilesDiff = startDiff
-        filesUi = if (startDiff) {
-            AgentFilesUiState(diff = AgentGitDiffUiState(folder = "", loading = true))
-        } else {
-            AgentFilesUiState(loading = true)
-        }
-        resolveFilesRoot()
-    }
-
-    private fun currentFilesRoute(route: FilesRoute): Boolean =
-        filesRoute === route && (route.lucid?.let(::currentLucid) ?:
-            (activeCoreAddress == route.address && displayedPty === route.pty &&
-                ssh.terminalIdentity() === route.pty && resume?.backend == AgentBackend.TUI &&
-                resume?.tuiSession == route.session))
-
-    private fun setFilesRootFailure(message: String) {
-        filesUi = filesUi?.let { ui ->
-            val diff = ui.diff
-            if (diff != null) ui.copy(loading = false, diff = diff.copy(loading = false, error = message, canRetry = true))
-            else ui.copy(loading = false, error = message)
-        }
-    }
-
-    private fun resolveFilesRoot() {
-        val route = filesRoute ?: return
-        if (!currentFilesRoute(route)) return
-        val id = ssh.listOnTransport(TuiAgents.listCommand(route.session))
-        if (id == null) {
-            setFilesRootFailure("The connection is busy. Try again.")
+        if (lucid!=null) {
+            files.open(FilesRoute(lucid.transport,lucid.location.terminalId,lucid.session,lucid), intent)
             return
         }
-        filesLookup = id
-        trackOperation(id) { result ->
-            when (result) {
-                is SshOperationResult.Listed -> acceptFilesRoot(result.event)
-                is SshOperationResult.Failed -> {
-                    filesLookup = null
-                    setFilesRootFailure("Could not look up this agent’s folder. Try again.")
-                }
-                is SshOperationResult.Switched -> Unit
-            }
-        }
-        filesUi = filesUi?.let { ui ->
-            val diff = ui.diff
-            if (diff != null) ui.copy(loading = false, error = null, diff = diff.copy(loading = true, error = null, notARepo = false))
-            else ui.copy(loading = true, error = null)
-        }
-    }
-
-    private fun acceptFilesRoot(event: SshSession.Event.OperationList) {
-        filesLookup = null
-        val route = filesRoute ?: return
-        if (!currentFilesRoute(route)) return
-        val root = if (event.exitStatus == 0) runCatching {
-            val stdout=event.stdout.toString(Charsets.UTF_8)
-            if(route.lucid!=null && AgentBackend.TUI.parse(stdout).none {it.tuiLocation==route.lucid.location}) null
-            else AgentFiles.root(stdout,route.address)
-        }.getOrNull() else null
-        if (root == null) {
-            setFilesRootFailure("Herdr did not report a working folder for this terminal.")
-            return
-        }
-        filesRoot = root
-        val link = pendingFilesLink
-        pendingFilesLink = null
-        val openDiff = pendingFilesDiff
-        pendingFilesDiff = false
-        if (openDiff) {
-            filesUi = filesUi?.copy(
-                folder = root,
-                loading = false,
-                diff = AgentGitDiffUiState(folder = root, mode = GitDiffMode.ALL, loading = true),
-            )
-            fetchFilesDiff(root, GitDiffMode.ALL)
-        } else if (link != null) {
-            val resolved = TerminalFileLink.resolveInRoot(root, link)
-            if (resolved == null) {
-                filesUi = filesUi?.copy(loading = false, error = "This file path can’t be opened.", canRetry = false)
-                return
-            }
-            filesRoot = resolved.root
-            filesFolder = resolved.parts.dropLast(1)
-            fetchFiles(FilesRead(resolved.parts, autoDetect = true, initialLine = resolved.line), canonical = false)
-        } else {
-            fetchFiles(FilesRead(emptyList()), canonical = false)
-        }
-    }
-
-    private fun fetchFiles(target: FilesRead, canonical: Boolean = filesUi?.folder != null) {
-        val route = filesRoute ?: return
-        val root = filesRoot ?: return
-        if (!currentFilesRoute(route) || filesRequest != null) return
-        filesLastRead = target
-        downloadableFile = null
-        filesUi = filesUi?.copy(loading = true, error = null, preview = null, image = null,
-            unrenderableName = null, downloadMessage = null)
-        filesRequest = ssh.readFiles(route.pty, root, target.parts, target.preview, canonical, target.autoDetect) { request, result ->
-            val image = when (result) {
-                is SftpRead.Image -> decodeAgentFileImage(result.bytes)
-                is SftpRead.OpenedFile -> (result.content as? SftpRead.Image)?.let { decodeAgentFileImage(it.bytes) }
-                else -> null
-            }
-            main.post {
-                if (!currentFilesRoute(route) || filesRequest !== request) return@post
-                filesRequest = null
-                val ui = filesUi ?: return@post
-                filesUi = when (result) {
-                    is SftpRead.Failure -> ui.copy(loading = false, error = result.message)
-                    is SftpRead.Folder -> {
-                        filesRoot = result.root
-                        filesFolder = target.parts
-                        filesFolderLoaded = true
-                        ui.copy(folder = result.path, entries = result.entries.map {
-                            AgentFileEntry(it.name, it.directory, it.directory || it.regular, it.identity)
-                        }, loading = false, canGoBack = target.parts.isNotEmpty())
-                    }
-                    is SftpRead.Preview -> {
-                        downloadableFile = target
-                        ui.copy(loading = false,
-                            preview = AgentFilePreview(target.parts.last(), result.text, result.truncated, target.initialLine))
-                    }
-                    is SftpRead.Image -> {
-                        downloadableFile=target
-                        val name=target.parts.last()
-                        if(image==null) ui.copy(loading=false,unrenderableName=name)
-                        else ui.copy(loading=false,image=AgentFileImagePreview(name,image))
-                    }
-                    SftpRead.Unrenderable -> {
-                        downloadableFile = target
-                        ui.copy(loading = false, unrenderableName = target.parts.last())
-                    }
-                    is SftpRead.OpenedFile -> {
-                        filesRoot = result.root
-                        filesFolder = target.parts.dropLast(1)
-                        filesFolderLoaded = false
-                        val fileTarget = target.copy(preview = true, autoDetect = false)
-                        filesLastRead = fileTarget
-                        downloadableFile = fileTarget
-                        val name = target.parts.last()
-                        val baseUi = ui.copy(folder = result.folder, loading = false, canGoBack = filesFolder.isNotEmpty())
-                        when (val content = result.content) {
-                            is SftpRead.Preview -> baseUi.copy(
-                                preview = AgentFilePreview(name, content.text, content.truncated, target.initialLine),
-                            )
-                            is SftpRead.Image -> if (image == null) baseUi.copy(unrenderableName = name)
-                                else baseUi.copy(image = AgentFileImagePreview(name, image))
-                            SftpRead.Unrenderable -> baseUi.copy(unrenderableName = name)
-                            is SftpRead.Failure -> {
-                                downloadableFile = null
-                                baseUi.copy(error = content.message)
-                            }
-                            else -> baseUi.copy(unrenderableName = name)
-                        }
-                    }
-                }
-            }
-        }
-        if (filesRequest == null) filesUi = filesUi?.copy(loading = false, error = "The connection is busy. Try again.")
-    }
-
-    internal fun openFilesEntry(entry: AgentFileEntry) {
-        val ui = filesUi ?: return
-        if (ui.loading || ui.uploading || ui.deleting || pendingFilesDelete!=null || pendingFilesMkdir!=null ||
-            downloadableFile != null || ui.diff != null || entry !in ui.entries || !entry.canOpen) return
-        filesUi=ui.copy(uploadMessage=null,deleteMessage=null,folderMessage=null)
-        fetchFiles(FilesRead(filesFolder + entry.name, preview = !entry.isDirectory))
-    }
-
-    private fun currentDownload(download:FileDownload):Boolean =
-        activeDownload===download && download.gate.canWrite && currentFilesRoute(download.route) &&
-            filesRoot==download.root && downloadableFile===download.file
-
-    internal fun prepareFileSave():Intent? {
-        val route=filesRoute ?: return null
-        val root=filesRoot ?: return null
-        val selection=downloadableFile ?: return null
-        val name=selection.parts.lastOrNull() ?: return null
-        val ui=filesUi ?: return null
-        if(downloadPicker!=null || activeDownload!=null || !currentFilesRoute(route) ||
-            filesLastRead!==selection || !selection.preview ||
-            name!=(ui.preview?.name ?: ui.image?.name ?: ui.unrenderableName)) return null
-        val download=FileDownload(route,root,selection)
-        activeDownload=download
-        downloadPicker=download
-        filesUi=filesUi?.copy(downloading=true,downloadMessage=null)
-        val extension=name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
-        val mime=MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
-        return Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-            .setType(mime).putExtra(Intent.EXTRA_TITLE,name)
-    }
-
-    internal fun fileSavePickerFailed() {
-        val download=downloadPicker ?: return
-        downloadPicker=null
-        endDownload(download,"Could not open Android’s save picker.",removeTarget=false)
-    }
-
-    internal fun onFileSavePicked(uri:Uri?) {
-        val download=downloadPicker ?: return
-        downloadPicker=null
-        download.target=uri?.takeIf {it.scheme=="content"}
-        if(!currentDownload(download)) {
-            endDownload(download,null)
-            return
-        }
-        if(download.target==null) {
-            endDownload(download,if(uri==null) null else "Android did not return a writable document.",removeTarget=false)
-            return
-        }
-        val stage=runCatching {File.createTempFile("herdr-export-", ".tmp", getApplication<Application>().cacheDir)}.getOrNull()
-        if(stage==null) {
-            endDownload(download,"Could not prepare the download.")
-            return
-        }
-        download.stage=stage
-        download.request=ssh.downloadFile(download.route.pty,download.root,download.file.parts,stage) { request,result ->
-            main.post {
-                if(!currentDownload(download) || download.request!==request) {
-                    stage.delete()
-                    endDownload(download,null)
-                    return@post
-                }
-                download.request=null
-                when(result) {
-                    is SftpDownload.Failure -> endDownload(download,result.message)
-                    is SftpDownload.Success -> saveStagedDownload(download,stage,result.bytes)
-                }
-            }
-        }
-        if(download.request==null) endDownload(download,"The connection is busy. Try again.")
-    }
-
-    private fun saveStagedDownload(download:FileDownload,stage:File,bytes:Long) {
-        val target=download.target ?: return endDownload(download,"Android did not return a writable document.")
-        download.copying=true
-        Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext,Runnable {
-            fun checkRoute() {
-                if(!download.gate.canWrite || !ssh.isFilesIdentity(download.route.pty)) throw IOException("Download canceled")
-            }
-            var failure:String?=null
-            try {
-                checkRoute()
-                if(stage.length()!=bytes) throw IOException("Incomplete staged file")
-                stage.inputStream().use { input ->
-                    val output=resolver.openOutputStream(target,"wt") ?: throw IOException("Document cannot be opened")
-                    output.use {
-                        val buffer=ByteArray(64*1024)
-                        var copied=0L
-                        while(true) {
-                            checkRoute()
-                            val count=input.read(buffer)
-                            if(count<0) break
-                            output.write(buffer,0,count)
-                            copied+=count
-                        }
-                        if(copied!=bytes) throw IOException("Incomplete save")
-                        output.flush()
-                    }
-                }
-                checkRoute()
-                if(!download.gate.commit()) throw IOException("Download canceled")
-            } catch (_:Exception) {
-                failure="Could not save the download."
-            } finally {
-                stage.delete()
-                // Do not tie this worker to ViewModel coroutine cancellation: it
-                // must close and clean up a provider already opened by the save.
-                main.post {
-                    download.copying=false
-                    endDownload(download,failure ?: "File saved.",removeTarget=!download.gate.committed)
-                }
-            }
-        })
-    }
-
-    private fun endDownload(download:FileDownload,message:String?,removeTarget:Boolean=true) {
-        val wasCurrent=activeDownload===download
-        if(wasCurrent) {
-            activeDownload=null
-            filesUi=filesUi?.copy(downloading=false,downloadMessage=message)
-        }
-        if(!download.gate.committed) download.gate.cancel()
-        download.request?.let(ssh::cancelFiles)
-        download.request=null
-        if(download.copying) return // The writer closes the document before cleanup.
-        download.stage?.delete()
-        download.stage=null
-        val target=download.target?.takeIf {removeTarget && !download.gate.committed}
-        if(target!=null && !download.cleanupStarted) {
-            download.cleanupStarted=true
-            // ACTION_CREATE_DOCUMENT returns a new document, never an existing file to overwrite.
-            // A provider may refuse deletion; make that limitation visible in the current preview.
-            Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext,Runnable {
-                val removed=runCatching {
-                    DocumentsContract.isDocumentUri(getApplication<Application>(),target) &&
-                        DocumentsContract.deleteDocument(resolver,target)
-                }.getOrDefault(false)
-                if(!removed && wasCurrent && message!=null) main.post {
-                    val ui=filesUi
-                    if(currentFilesRoute(download.route) && downloadableFile===download.file && ui?.downloadMessage==message)
-                        filesUi=ui.copy(downloadMessage="$message The destination may contain an incomplete file.")
-                }
-            })
-        }
-    }
-
-    private fun currentUpload(upload:FileUpload):Boolean =
-        activeUpload===upload && currentFilesRoute(upload.route) &&
-            upload.anchor.matches(filesRoot,filesFolder,filesUi?.folder)
-
-    private fun prepareFileUpload():Boolean {
-        val route=filesRoute ?: return false
-        val root=filesRoot ?: return false
-        val ui=filesUi ?: return false
-        val folder=ui.folder ?: return false
-        if(uploadPicker!=null || activeUpload!=null || activeDownload!=null || !currentFilesRoute(route) ||
-            filesRequest!=null || ui.loading || ui.deleting || pendingFilesDelete!=null || pendingFilesMkdir!=null ||
-            ui.error!=null || downloadableFile!=null || ui.diff!=null) return false
-        val upload=FileUpload(route,FilesUploadAnchor(root,filesFolder.toList(),folder))
-        activeUpload=upload
-        uploadPicker=upload
-        filesUi=ui.copy(uploading=true,uploadMessage=null,deleteMessage=null,folderMessage=null)
-        return true
-    }
-
-    internal fun startProtectedFileUpload(activity:ComponentActivity,launchPicker:()->Unit) {
-        if(!activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) ||
-            !prepareFileUpload()) return
-        val upload=checkNotNull(activeUpload)
-        upload.foregroundLease=UploadForegroundService.start(activity,onReady={
-            if(!currentUpload(upload) || activity.isFinishing || activity.isDestroyed ||
-                !activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
-                endUpload(upload,null)
-            } else {
-                upload.pickerLaunched=true
-                runCatching {launchPicker()}.onFailure {
-                    upload.pickerLaunched=false
-                    endUpload(upload,"Could not open Android’s file picker.")
-                }
-            }
-        },onFailure={
-            if(currentUpload(upload)) endUpload(upload,when {
-                upload.request!=null -> "Upload protection stopped. Reopen this folder to check whether the file was saved."
-                upload.pickerLaunched -> "Upload protection stopped before the file was sent. Try again."
-                else -> "Android could not keep Pocket connected for the file picker. Try again."
-            }) else endUpload(upload,null)
-        })
-        if(upload.foregroundLease==null)
-            endUpload(upload,"Android could not keep Pocket connected for the file picker. Try again.")
-    }
-
-    internal fun onFileUploadPicked(uri:Uri?) {
-        val upload=uploadPicker ?: run {
-            // Android can restore the picker result after killing Pocket's process.
-            // The old route/authorization isn't restorable: never send to a fresh connection.
-            FilesUploadInterruption.onPickerWithoutRoute(uri!=null)?.let {filesUploadNotice=it}
-            return
-        }
-        uploadPicker=null
-        if(!currentUpload(upload) || uri==null) {
-            endUpload(upload,null)
-            return
-        }
-        if(upload.foregroundLease?.let(UploadForegroundService::isValid)!=true) {
-            endUpload(upload,"Upload protection expired before the file was sent. Try again.")
-            return
-        }
-        if(uri.scheme!="content") {
-            endUpload(upload,"Android did not return a readable document.")
-            return
-        }
-        viewModelScope.launch {
-            val name=withContext(Dispatchers.IO) {
-                runCatching {
-                    val display=android.provider.OpenableColumns.DISPLAY_NAME
-                    resolver.query(uri,arrayOf(display),null,null,null)?.use { cursor ->
-                        val index=cursor.getColumnIndex(display)
-                        if(index>=0 && cursor.moveToFirst()) cursor.getString(index) else null
-                    }
-                }.getOrNull()
-            }
-            if(!currentUpload(upload)) {
-                endUpload(upload,null)
-                return@launch
-            }
-            if(upload.foregroundLease?.let(UploadForegroundService::isValid)!=true) {
-                endUpload(upload,"Upload protection expired before the file was sent. Try again.")
-                return@launch
-            }
-            if(name==null || !AgentFiles.entryName(name)) {
-                endUpload(upload,"This document does not have a usable file name.")
-                return@launch
-            }
-            upload.request=ssh.uploadFile(upload.route.pty,upload.anchor.root,upload.anchor.parts,name,
-                source={resolver.openInputStream(uri) ?: throw FileNotFoundException("Unreadable document")}) { request,result ->
-                main.post {
-                    if(!currentUpload(upload) || upload.request!==request) return@post
-                    upload.request=null
-                    when(result) {
-                        is SftpUpload.Failure -> endUpload(upload,result.message)
-                        is SftpUpload.Success -> {
-                            endUpload(upload,"File uploaded.")
-                            fetchFiles(FilesRead(upload.anchor.parts))
-                        }
-                    }
-                }
-            }
-            if(upload.request==null) endUpload(upload,"The connection is busy. Try again.")
-        }
-    }
-
-    private fun endUpload(upload:FileUpload,message:String?) {
-        if(uploadPicker===upload && !upload.pickerLaunched) uploadPicker=null
-        upload.foregroundLease?.let {UploadForegroundService.release(getApplication<Application>(),it)}
-        upload.foregroundLease=null
-        if(activeUpload===upload) {
-            activeUpload=null
-            filesUi=filesUi?.copy(uploading=false,uploadMessage=message)
-        }
-        upload.request?.let(ssh::cancelFiles)
-        upload.request=null
-    }
-
-    internal fun askDeleteFilesEntry(entry:AgentFileEntry) {
-        val ui=filesUi ?: return
-        val route=filesRoute ?: return
-        val root=filesRoot ?: return
-        val folder=ui.folder ?: return
-        if(!currentFilesRoute(route) || ui.loading || ui.error!=null || ui.uploading || ui.downloading ||
-            ui.deleting || pendingFilesDelete!=null || pendingFilesMkdir!=null || downloadableFile!=null ||
-            ui.diff!=null || entry !in ui.entries || !entry.canOpen) return
-        val prompt=AgentFileDeletePrompt(entry.name,folder,entry.isDirectory)
-        pendingFilesDelete=FilesDelete(route,FilesUploadAnchor(root,filesFolder.toList(),folder),entry,prompt)
-        filesUi=ui.copy(deletePrompt=prompt,deleteMessage=null,folderMessage=null,uploadMessage=null)
-    }
-
-    internal fun cancelFilesDelete(prompt:AgentFileDeletePrompt) {
-        if(pendingFilesDelete?.prompt!==prompt || filesDeleteRequest!=null) return
-        pendingFilesDelete=null
-        filesUi=filesUi?.copy(deletePrompt=null)
-    }
-
-    internal fun confirmFilesDelete(prompt:AgentFileDeletePrompt) {
-        val target=pendingFilesDelete ?: return
-        val ui=filesUi ?: return
-        if(target.prompt!==prompt || filesDeleteRequest!=null) return
-        if(!currentFilesRoute(target.route) || !target.anchor.matches(filesRoot,filesFolder,ui.folder) ||
-            ui.loading || ui.error!=null || downloadableFile!=null || target.entry !in ui.entries) {
-            cancelFilesDelete(prompt)
-            return
-        }
-        filesUi=ui.copy(deletePrompt=null,deleting=true,deleteMessage=null)
-        filesDeleteRequest=ssh.deleteFile(target.route.pty,target.anchor.root,target.anchor.parts,target.entry.name,
-            expected=target.entry.identity,directory=target.entry.isDirectory) { request,result ->
-            main.post {
-                if(filesDeleteRequest!==request || pendingFilesDelete!==target ||
-                    !currentFilesRoute(target.route) ||
-                    !target.anchor.matches(filesRoot,filesFolder,filesUi?.folder)) return@post
-                filesDeleteRequest=null
-                pendingFilesDelete=null
-                when(result) {
-                    SftpDelete.Success -> {
-                        filesUi=filesUi?.copy(deleting=false,deleteMessage=if(target.entry.isDirectory) "Folder deleted." else "File deleted.")
-                        fetchFiles(FilesRead(target.anchor.parts))
-                    }
-                    is SftpDelete.Failure -> filesUi=filesUi?.copy(deleting=false,deleteMessage=result.message)
-                }
-            }
-        }
-        if(filesDeleteRequest==null) {
-            pendingFilesDelete=null
-            filesUi=filesUi?.copy(deleting=false,deleteMessage="Could not start the deletion. Try again.")
-        }
-    }
-
-    internal fun askNewFilesFolder() {
-        val ui=filesUi ?: return
-        val route=filesRoute ?: return
-        val root=filesRoot ?: return
-        val folder=ui.folder ?: return
-        if(!currentFilesRoute(route) || ui.loading || ui.error!=null || ui.uploading || ui.downloading ||
-            ui.deleting || pendingFilesDelete!=null || pendingFilesMkdir!=null || downloadableFile!=null ||
-            ui.diff!=null) return
-        val prompt=AgentNewFolderPrompt(folder)
-        pendingFilesMkdir=FilesMkdir(route,FilesUploadAnchor(root,filesFolder.toList(),folder),prompt)
-        filesUi=ui.copy(newFolderPrompt=prompt,folderMessage=null,deleteMessage=null,uploadMessage=null)
-    }
-
-    internal fun cancelNewFilesFolder(prompt:AgentNewFolderPrompt) {
-        if(pendingFilesMkdir?.prompt!==prompt || filesMkdirRequest!=null) return
-        pendingFilesMkdir=null
-        filesUi=filesUi?.copy(newFolderPrompt=null)
-    }
-
-    internal fun confirmNewFilesFolder(prompt:AgentNewFolderPrompt,name:String) {
-        val target=pendingFilesMkdir ?: return
-        val ui=filesUi ?: return
-        if(target.prompt!==prompt || filesMkdirRequest!=null || !AgentFiles.newFolderName(name)) return
-        if(!currentFilesRoute(target.route) || !target.anchor.matches(filesRoot,filesFolder,ui.folder) ||
-            ui.loading || ui.error!=null || downloadableFile!=null) {
-            cancelNewFilesFolder(prompt)
-            return
-        }
-        filesUi=ui.copy(newFolderPrompt=null,creatingFolder=true,folderMessage=null)
-        filesMkdirRequest=ssh.createFolder(target.route.pty,target.anchor.root,target.anchor.parts,name) { request,result ->
-            main.post {
-                if(filesMkdirRequest!==request || pendingFilesMkdir!==target ||
-                    !currentFilesRoute(target.route) ||
-                    !target.anchor.matches(filesRoot,filesFolder,filesUi?.folder)) return@post
-                filesMkdirRequest=null
-                pendingFilesMkdir=null
-                when(result) {
-                    SftpMkdir.Success -> {
-                        filesUi=filesUi?.copy(creatingFolder=false,folderMessage="Folder created.")
-                        fetchFiles(FilesRead(target.anchor.parts))
-                    }
-                    is SftpMkdir.Failure -> filesUi=filesUi?.copy(creatingFolder=false,folderMessage=result.message)
-                }
-            }
-        }
-        if(filesMkdirRequest==null) {
-            pendingFilesMkdir=null
-            filesUi=filesUi?.copy(creatingFolder=false,folderMessage="Could not create the folder. Try again.")
-        }
-    }
-
-    internal fun openFilesDiff() {
-        val ui=filesUi ?: return
-        val route=filesRoute ?: return
-        val folder=ui.folder ?: return
-        if(!currentFilesRoute(route) || ui.loading || ui.error!=null || ui.uploading || ui.downloading ||
-            ui.deleting || ui.creatingFolder || pendingFilesDelete!=null || pendingFilesMkdir!=null ||
-            downloadableFile!=null || ui.diff!=null) return
-        filesUi=ui.copy(
-            uploadMessage=null,
-            deleteMessage=null,
-            folderMessage=null,
-            diff=AgentGitDiffUiState(folder=folder,mode=GitDiffMode.ALL,loading=true),
-        )
-        fetchFilesDiff(folder,GitDiffMode.ALL)
-    }
-
-    internal fun selectFilesDiffMode(mode:GitDiffMode) {
-        val ui=filesUi ?: return
-        val diff=ui.diff ?: return
-        val route=filesRoute ?: return
-        if(!currentFilesRoute(route) || diff.loading || diff.notARepo || diff.mode==mode) return
-        filesUi=ui.copy(diff=diff.copy(mode=mode,loading=true,error=null))
-        fetchFilesDiff(diff.folder,mode)
-    }
-
-    internal fun retryFilesDiff() {
-        val ui=filesUi ?: return
-        val diff=ui.diff ?: return
-        val route=filesRoute ?: return
-        if(!currentFilesRoute(route) || diff.loading) return
-        if(filesRoot==null) {
-            pendingFilesDiff=true
-            resolveFilesRoot()
-            return
-        }
-        filesUi=ui.copy(diff=diff.copy(loading=true,error=null,notARepo=false))
-        fetchFilesDiff(diff.folder,diff.mode)
-    }
-
-    private fun cancelFilesDiff() {
-        filesDiffLookup?.let {
-            sshOperations.take(it)
-            ssh.cancelOperation(it)
-        }
-        filesDiffLookup=null
-    }
-
-    private fun fetchFilesDiff(folder:String,mode:GitDiffMode) {
-        val route=filesRoute ?: return
-        if(!currentFilesRoute(route)) return
-        cancelFilesDiff()
-        val command=AgentGitDiff.command(folder,mode)
-        if(command==null) {
-            filesUi=filesUi?.let { ui ->
-                ui.diff?.let { diff ->
-                    ui.copy(diff=diff.copy(loading=false,error="This folder path can’t be inspected.",canRetry=false))
-                } ?: ui
-            }
-            return
-        }
-        val id=ssh.listOnTransport(command)
-        if(id==null) {
-            filesUi=filesUi?.let { ui ->
-                ui.diff?.let { diff ->
-                    ui.copy(diff=diff.copy(loading=false,error="The connection is busy. Try again.",canRetry=true))
-                } ?: ui
-            }
-            return
-        }
-        filesDiffLookup=id
-        trackOperation(id) { result ->
-            if(filesDiffLookup!=id) return@trackOperation
-            filesDiffLookup=null
-            if(!currentFilesRoute(route)) return@trackOperation
-            val ui=filesUi ?: return@trackOperation
-            val diff=ui.diff?.takeIf {it.folder==folder && it.mode==mode} ?: return@trackOperation
-            filesUi=when(result) {
-                is SshOperationResult.Listed -> when(val parsed=AgentGitDiff.parseResponse(result.event.stdout,result.event.exitStatus,mode)) {
-                    is GitDiffResponse.Ready -> ui.copy(diff=diff.copy(loading=false,summary=parsed.summary,notARepo=false,error=null))
-                    GitDiffResponse.NotARepo -> ui.copy(diff=diff.copy(loading=false,summary=null,notARepo=true,error=null))
-                    is GitDiffResponse.Failure -> ui.copy(diff=diff.copy(loading=false,error=parsed.message,canRetry=parsed.canRetry))
-                }
-                is SshOperationResult.Failed -> ui.copy(diff=diff.copy(loading=false,error="Could not load Git diff. Try again.",canRetry=true))
-                is SshOperationResult.Switched -> ui
-            }
-        }
-    }
-
-    internal fun retryFiles() {
-        if (filesUi?.loading != false || filesRoute == null) return
-        if (filesRoot == null) resolveFilesRoot() else fetchFiles(filesLastRead)
-    }
-
-    internal fun backInFiles() {
-        if(filesDeleteRequest!=null || filesMkdirRequest!=null) return
-        pendingFilesMkdir?.let {cancelNewFilesFolder(it.prompt);return}
-        pendingFilesDelete?.let {cancelFilesDelete(it.prompt);return}
-        activeUpload?.let {
-            val transferring=it.request!=null
-            endUpload(it,if(transferring) "Upload interrupted. Reopen this folder to check whether it finished." else null)
-            return
-        }
-        activeDownload?.let {endDownload(it,null)}
-        val ui = filesUi ?: return
-        if (ui.diff != null) {
-            if (!filesFolderLoaded) {
-                closeFiles()
-            } else {
-                cancelFilesDiff()
-                filesUi = ui.copy(diff = null)
-            }
-            return
-        }
-        when (filesBackAction(ui.folder != null, filesFolder.isNotEmpty(), ui.loading, downloadableFile != null || ui.error != null)) {
-            FilesBackAction.MENU -> closeFiles()
-            FilesBackAction.CANCEL_READ -> {
-                filesRequest?.let(ssh::cancelFiles)
-                filesRequest = null
-                filesUi = ui.copy(loading = false)
-            }
-            FilesBackAction.FOLDER_CONTENTS -> {
-                downloadableFile = null
-                filesUi = ui.copy(preview = null, image = null, unrenderableName = null, error = null, downloadMessage = null)
-                if (!filesFolderLoaded && filesRoot != null) {
-                    fetchFiles(FilesRead(filesFolder))
-                }
-            }
-            FilesBackAction.PARENT -> {
-                filesUi=ui.copy(uploadMessage=null,deleteMessage=null,folderMessage=null)
-                fetchFiles(FilesRead(filesFolder.dropLast(1)))
-            }
-        }
-    }
-
-    private fun closeFiles() {
-        cancelFilesDiff()
-        filesMkdirRequest?.let(ssh::cancelFiles)
-        filesMkdirRequest=null
-        pendingFilesMkdir=null
-        filesDeleteRequest?.let(ssh::cancelFiles)
-        filesDeleteRequest=null
-        pendingFilesDelete=null
-        activeUpload?.let {endUpload(it,null)}
-        activeDownload?.let {endDownload(it,null)}
-        filesLookup?.let { sshOperations.take(it); ssh.cancelOperation(it) }
-        filesRequest?.let(ssh::cancelFiles)
-        filesRequest = null
-        filesLookup = null
-        filesUi = null
-        filesRoute = null
-        filesRoot = null
-        filesFolder = emptyList()
-        filesFolderLoaded = false
-        pendingFilesLink = null
-        pendingFilesDiff = false
-        filesLastRead = FilesRead(emptyList())
-        downloadableFile = null
+        val target = resume
+        val address = activeCoreAddress
+        val pty = speechTerminalIdentity()
+        files.open(if (target?.backend != AgentBackend.TUI || address == null || pty == null) null
+            else FilesRoute(pty,address,target.tuiSession), intent)
     }
 
     fun openAgentSwitcher() {
@@ -2787,6 +2045,8 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     private val sshEvents=SshEventPump()
     private val sshOperations=SshOperationRegistry()
     val ssh:SshSession = SshSession { token, event -> sshEvents.emit(token, event) }
+    internal val files=AgentFilesController(ssh,sshOperations,viewModelScope,main,getApplication(),resolver,
+        ::currentFilesRoute,::filesRootFor)
     init {
         viewModelScope.launch {
             // Batches yield to the Looper so input, drawing and Back stay responsive under load.
@@ -3182,7 +2442,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         val payload=Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP)
         emulator.writeInput(("\u001b_Ga=T,f=100,t=d,i=42,c=24,r=5;"+payload+"\u001b\\\r\n\r\nLocal PNG sent through Kitty escape bytes.\r\nPinch text to zoom; rotate or unfold to resize.\r\nThis is not a remote Herdr session.\r\n").toByteArray())
     }
-    override fun onCleared() {sshEvents.shutdown();liveVoice.stop();prefs.unregisterOnSharedPreferenceChangeListener(notificationPrefListener);clearRosterWatchLease();clearRetainedOutput();finishStartup();clearPendingSave();clearResume();ssh.close();emulator.close();retiredEmulators.forEach { it.close() };retiredEmulators.clear();passphrase=""}
+    override fun onCleared() {sshEvents.shutdown();liveVoice.stop();prefs.unregisterOnSharedPreferenceChangeListener(notificationPrefListener);clearRosterWatchLease();clearRetainedOutput();finishStartup();clearPendingSave();clearResume();files.close();ssh.close();emulator.close();retiredEmulators.forEach { it.close() };retiredEmulators.clear();passphrase=""}
 }
 
 class MainActivity : ComponentActivity() {
@@ -3241,10 +2501,10 @@ class MainActivity : ComponentActivity() {
         handleAgentAlert(intent)
     }
     private val filePicker=registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        model.onFileSavePicked(result.data?.data?.takeIf {result.resultCode==android.app.Activity.RESULT_OK})
+        model.files.savePicked(result.data?.data?.takeIf {result.resultCode==android.app.Activity.RESULT_OK})
     }
     private val uploadPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        model.onFileUploadPicked(uri)
+        model.files.uploadPicked(uri)
     }
     private val keyPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         model.keyPicked(uri)
@@ -3268,11 +2528,11 @@ class MainActivity : ComponentActivity() {
                         openAndroidNotificationSettings=::openAndroidNotificationSettings,
                         chooseKey={if(model.beginKeyPicker()) runCatching {keyPicker.launch(arrayOf("*/*"))}.onFailure {model.keyPicked(null)}},
                         uploadFile={
-                            model.startProtectedFileUpload(this) {uploadPicker.launch(arrayOf("*/*"))}
+                            model.files.startProtectedFileUpload(this) {uploadPicker.launch(arrayOf("*/*"))}
                         },
                         saveFile={
-                            model.prepareFileSave()?.let { intent ->
-                                runCatching {filePicker.launch(intent)}.onFailure {model.fileSavePickerFailed()}
+                            model.files.prepareFileSave()?.let { intent ->
+                                runCatching {filePicker.launch(intent)}.onFailure {model.files.fileSavePickerFailed()}
                             }
                         },
                     )
@@ -3315,18 +2575,18 @@ class MainActivity : ComponentActivity() {
     )
  }
 
- if(m.filesUploadNotice==null) m.watchNotice?.let { notice ->
+ if(m.files.uploadNotice==null) m.watchNotice?.let { notice ->
     PocketDialog(onDismissRequest=m::clearWatchNotice,title={Text("Agent alerts")},
         text={Text(notice)},confirmButton={TextButton(onClick=m::clearWatchNotice){Text("OK")}})
  }
 
- m.filesUploadNotice?.let { notice ->
-    PocketDialog(onDismissRequest=m::clearFilesUploadNotice,title={Text(stringResource(R.string.agent_files_upload_title))},
+ m.files.uploadNotice?.let { notice ->
+    PocketDialog(onDismissRequest=m.files::clearUploadNotice,title={Text(stringResource(R.string.agent_files_upload_title))},
         text={Text(stringResource(when(notice) {
             FilesUploadInterruption.CONNECTION_LOST_BEFORE_TRANSFER -> R.string.agent_files_upload_connection_lost_before
             FilesUploadInterruption.CONNECTION_LOST_DURING_TRANSFER -> R.string.agent_files_upload_connection_lost_during
             FilesUploadInterruption.PICKER_ROUTE_EXPIRED -> R.string.agent_files_upload_route_expired
-        }))},confirmButton={TextButton(onClick=m::clearFilesUploadNotice){Text("OK")}})
+        }))},confirmButton={TextButton(onClick=m.files::clearUploadNotice){Text("OK")}})
  }
 
  when(val route=m.sshNavigation) {
@@ -3336,7 +2596,7 @@ class MainActivity : ComponentActivity() {
         return
     }
     SshNavigation.LucidChat -> {
-        val overlay=m.agentMenuOpen || m.filesUi!=null
+        val overlay=m.agentMenuOpen || m.files.isOpen
         Box(Modifier.fillMaxSize()) {
             val agent=m.lucidAgentRow
             val pane=agent?.tuiLocation?.paneId
@@ -4042,15 +3302,15 @@ private data class PendingTerminalLink(val target:TerminalLinkTarget,val route:R
 }
 
 @Composable private fun CoreTerminal(m:PocketModel,saveFile:()->Unit,uploadFile:()->Unit,opening:TerminalOpeningUi?,onBack:()->Unit) {
-    val files = m.filesUi
+    val filesOpen = m.files.isOpen
     val menuOpen = m.agentMenuOpen
     val back=if(opening!=null) m::cancelTerminalOpening else onBack
     // This is only a view preference for the current terminal, not a navigation destination.
     var headerHidden by remember(m.emulator,opening) {mutableStateOf(false)}
     val hideHeader=stringResource(R.string.terminal_header_hide)
     val showHeader=stringResource(R.string.terminal_header_show)
-    val interactiveHeader=opening==null && !menuOpen && files==null
-    BackHandler(enabled = !menuOpen && files == null) {
+    val interactiveHeader=opening==null && !menuOpen && !filesOpen
+    BackHandler(enabled = !menuOpen && !filesOpen) {
         if(headerHidden) headerHidden=false else back()
     }
     val restoreAction=if(headerHidden && interactiveHeader) Modifier.semantics {
@@ -4066,8 +3326,8 @@ private data class PendingTerminalLink(val target:TerminalLinkTarget,val route:R
     } else Modifier
     Box(Modifier.fillMaxSize().safeDrawingPadding()) {
         TerminalPanel(m,Modifier.fillMaxSize().imePadding().then(restoreAction),
-            suspended=menuOpen || files!=null,opening=opening!=null) {
-            if(!headerHidden && !menuOpen && files==null) {
+            suspended=menuOpen || filesOpen,opening=opening!=null) {
+            if(!headerHidden && !menuOpen && !filesOpen) {
                 val hideAction=if(interactiveHeader) Modifier.semantics {
                     customActions=listOf(CustomAccessibilityAction(hideHeader) {headerHidden=true;true})
                 } else Modifier
@@ -4083,12 +3343,12 @@ private data class PendingTerminalLink(val target:TerminalLinkTarget,val route:R
 }
 
 @Composable private fun AgentSessionDetails(m:PocketModel,saveFile:()->Unit,uploadFile:()->Unit,lucid:Boolean=false) {
-    val files=m.filesUi
+    val files=m.files.state
     when {
-        files!=null -> AgentFilesExplorer(files,m::openFilesEntry,m::backInFiles,m::retryFiles,onDownload=saveFile,onUpload=uploadFile,
-            onDeleteEntry=m::askDeleteFilesEntry,onConfirmDelete=m::confirmFilesDelete,onCancelDelete=m::cancelFilesDelete,
-            onNewFolder=m::askNewFilesFolder,onConfirmNewFolder=m::confirmNewFilesFolder,onCancelNewFolder=m::cancelNewFilesFolder,
-            onOpenDiff=m::openFilesDiff,onSelectDiffMode=m::selectFilesDiffMode,onRetryDiff=m::retryFilesDiff)
+        files!=FilesMode.Closed -> AgentFilesExplorer(files,m.files::openEntry,m.files::back,m.files::retry,onDownload=saveFile,onUpload=uploadFile,
+            onDeleteEntry=m.files::askDeleteEntry,onConfirmDelete=m.files::confirmDelete,onCancelDelete=m.files::cancelDelete,
+            onNewFolder=m.files::askNewFolder,onConfirmNewFolder=m.files::confirmNewFolder,onCancelNewFolder=m.files::cancelNewFolder,
+            onOpenDiff=m.files::openDiff,onSelectDiffMode=m.files::selectDiffMode,onRetryDiff=m.files::retryDiff)
         m.agentMenuOpen -> {
             val details=m.activeAgentDetails
             val lucidType=if(lucid) details?.agent?.takeIf {it.isNotBlank() && !it.equals("lucid",true)}
