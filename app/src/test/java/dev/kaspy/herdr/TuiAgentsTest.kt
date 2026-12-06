@@ -193,11 +193,12 @@ class TuiAgentsTest {
                 return process.inputStream.bufferedReader().readText() to calls.readLines()
             }
             run(TuiAgents.listCommand()).let { (data,calls) ->
-                assertEquals(listOf("api snapshot"),calls)
+                assertEquals(listOf("api snapshot","machine list --json"),calls)
                 assertTrue(TuiAgents.parse(data).isEmpty())
+                assertTrue(TuiAgents.machines(data).isEmpty())
             }
             run(TuiAgents.listCommand("coding.dev")).let { (data,calls) ->
-                assertEquals(listOf("--session coding.dev api snapshot"),calls)
+                assertEquals(listOf("--session coding.dev api snapshot","machine list --json"),calls)
                 assertTrue(TuiAgents.parse(data).isEmpty())
             }
             run(TuiAgents.listCommand("coding.dev"),fixture="legacy").let { (data,calls) ->

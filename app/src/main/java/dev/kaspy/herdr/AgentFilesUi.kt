@@ -168,6 +168,7 @@ internal fun AgentMenuScreen(
     onBack: () -> Unit,
     typeOverride:String?=null,
     backLabel:String?=null,
+    filesAvailable:Boolean=true,
 ) {
     val title = displayFileName(agentName).ifBlank { stringResource(R.string.agent_menu_fallback_title) }
     val scheme = MaterialTheme.colorScheme
@@ -246,7 +247,7 @@ internal fun AgentMenuScreen(
                     }
                 }
                 val cardColor = scheme.onSurface
-                Column(
+                if(filesAvailable) Column(
                     Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {

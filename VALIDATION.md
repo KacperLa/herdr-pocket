@@ -338,3 +338,7 @@ the card read-only with a line pointing to Agents → Open terminal and no decis
 cards keep Lucid's button names, order and `kind` values unchanged; `kind` stays display-only.
 `LucidApprovalCardTest` covers both paths. Not tested on a device: the read-only card layout with
 a long detail, and that the terminal route from Agents reaches the pending prompt.
+
+## Remote machines
+
+Herdr stores saved SSH machines in the client catalog (`herdr machine list --json`), separate from `herdr api snapshot`. Pocket’s list command keeps the raw snapshot when that catalog is missing, empty, or not a JSON array. Otherwise it emits a length-prefixed `POCKET1` roster and probes at most eight enabled machines with `herdr --machine <id> api snapshot`, bounded by `timeout 12` when the host has it. SSH failures that match Herdr’s authentication wording (`permission denied` with `publickey`, `keyboard-interactive`, or `password`, or `signing failed` with `sign_and_send_pubkey` or `agent`) are `auth`. Host-key failures are `error`. Disabled machines are shown and not probed. Sessions from a reachable machine use a `remote:<profile id>:<terminal id>` address so they cannot collide with a local terminal or be passed to `terminal attach`. Opening one launches `herdr --remote <target>`, which is the whole remote session; Herdr rejects per-pane attach through `--machine`. JVM tests cover parsing, host labels, roster grouping, launch quoting, and a fake `herdr` on the list command. No live Herdr daemon and no Android device were used.

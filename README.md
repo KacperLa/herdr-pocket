@@ -37,6 +37,7 @@ Get the signed ARM64 APK from [GitHub Releases](https://github.com/KacperLa/herd
 | --- | --- |
 | Android app | Android 14 or later, on an ARM64 device |
 | Herdr TUI | Linux or macOS over SSH. Herdr TUI 0.9.5 or later; Pocket checks the version before each direct attach and does not fall back to older attach or creation paths. |
+| Remote machines | Herdr's saved SSH machines (`herdr machine list`). Pocket shows each saved machine, including ones that are offline, disabled, or waiting for authentication. A machine Herdr can reach contributes its agents and panes. Opening one runs `herdr --remote`, the full remote Herdr session. Herdr does not offer a one-pane attach for a saved machine. Hosts without `machine list` keep the local roster. |
 | Files | SFTP on the SSH account. Pocket opens the folder Herdr reports for that terminal, or its start folder when no live path is available. |
 | Agent alerts | Herdr's event stream, SSH Unix-socket forwarding, and Android notification permission. Reopen Pocket after reboot to reconnect; offline events aren't replayed. |
 | Dictation | An Android on-device speech recognizer that accepts recorded audio. |
@@ -45,6 +46,8 @@ Get the signed ARM64 APK from [GitHub Releases](https://github.com/KacperLa/herd
 Direct TUI attach does not forward Kitty images. If a direct terminal already has an attached client, Pocket does not take it over. For hosts without compatible direct attach, you can run the full TUI with an attach-only custom command under **Advanced options**.
 
 Pocket runs `herdr --version` in the attach command and refuses a host older than 0.9.5 before Herdr starts, so your current terminal keeps running and Pocket shows an upgrade message. Listing has no version gate; an unsupported host reports its own list and attach errors.
+
+Saved machines are part of the Herdr client on the SSH host, not of the local session snapshot. After a successful local snapshot, Pocket reads `herdr machine list --json` and, for up to eight enabled machines, `herdr --machine <id> api snapshot`. Disabled machines are listed and not contacted. A failed or missing `machine list` leaves the local roster unchanged, so older Herdr builds keep working. In Spaces, Local stays first and each saved machine follows in Herdr’s catalog order, with a connection mark. Agents mixes remote sessions into the same list and marks them with the machine name and host. Pocket does not browse files on the remote machine, and it does not rename or create panes there. Those paths stay on the SSH host you connected to.
 
 ### Saved SSH connections
 

@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -134,6 +135,7 @@ import androidx.compose.ui.unit.sp
                 AgentFaceAvatar(avatarScope,session.address,avatarStatus,statusLabel,diameter=68.dp)
                 Text(name,color=foreground,fontSize=17.sp,fontWeight=FontWeight.SemiBold,textAlign=TextAlign.Center,
                     maxLines=2,overflow=TextOverflow.Ellipsis)
+                RemoteMachineLine(session.remoteMachine,secondary,12.sp)
             }
         } else Row(
             Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=12.dp),
@@ -159,12 +161,14 @@ import androidx.compose.ui.unit.sp
                                 color=secondary,fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                         }
                     }
+                    RemoteMachineLine(session.remoteMachine,secondary)
                     agentCardSummary(session).description?.let {
                         // Text semantics retain the entire line, even when visually ellipsized.
                         Text(it,fontSize=15.sp,color=secondary,maxLines=1,overflow=TextOverflow.Ellipsis)
                     }
                 } else {
                     Text(name,fontSize=22.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    RemoteMachineLine(session.remoteMachine,scheme.onSurfaceVariant)
                     if(!spacesMode) Text(stateAndRunner,fontSize=15.sp,fontWeight=FontWeight.Medium)
                     val metadata=if(tui) breadcrumb.ifBlank {null} else session.address
                     metadata?.let { Text(it,fontSize=15.sp,color=scheme.onSurfaceVariant,
@@ -199,6 +203,36 @@ import androidx.compose.ui.unit.sp
                   onClick={menuOpen=false;action()})
           }
       }
+    }
+}
+
+@Composable private fun RemoteMachineLine(
+    machine:RemoteMachine?,color:Color,fontSize:androidx.compose.ui.unit.TextUnit=14.sp,
+) {
+    val remote=machine ?: return
+    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+        RemoteConnectionGlyph(remote.connection)
+        Text(stringResource(R.string.roster_remote_machine,remoteMachineCaption(remote)),
+            color=color,fontSize=fontSize,maxLines=1,overflow=TextOverflow.Ellipsis)
+    }
+}
+
+@Composable internal fun RemoteConnectionGlyph(connection:RemoteConnection,diameter:androidx.compose.ui.unit.Dp=10.dp) {
+    val color=when(connection) {
+        RemoteConnection.ONLINE -> Color(0xFF3DDC84)
+        RemoteConnection.AUTH,RemoteConnection.ATTENTION -> Color(0xFFFF6B6B)
+        RemoteConnection.DISABLED,RemoteConnection.UNCHECKED -> Color(0xFF9AA0A6)
+    }
+    val label=connection.label
+    Canvas(Modifier.size(diameter).semantics {contentDescription=label}) {
+        val radius=size.minDimension/2f
+        val center=Offset(size.width/2f,size.height/2f)
+        when(connection) {
+            RemoteConnection.ONLINE,RemoteConnection.AUTH,RemoteConnection.ATTENTION ->
+                drawCircle(color,radius*0.72f,center)
+            RemoteConnection.DISABLED -> drawCircle(color,radius*0.42f,center)
+            RemoteConnection.UNCHECKED -> drawCircle(color,radius*0.72f,center,style=Stroke(width=radius*0.28f))
+        }
     }
 }
 

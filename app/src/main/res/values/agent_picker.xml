@@ -35,4 +35,6 @@
     <string name="roster_open_terminal">Open terminal</string>
     <string name="roster_open_named_terminal">Open terminal for %1$s</string>
     <string name="roster_open_lucid_chat">Open Lucid chat</string>
+    <string name="roster_machine_local">Local</string>
+    <string name="roster_remote_machine">Remote · %1$s</string>
 </resources>

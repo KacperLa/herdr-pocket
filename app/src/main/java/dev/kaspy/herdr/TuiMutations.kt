@@ -123,7 +123,7 @@ internal object TuiMutations {
         TuiAgents.resolve(listOf("tab","create","--workspace",checkedId(workspaceId),"--no-focus"),session)
 
     fun workspaceChoices(json:String):List<TuiWorkspaceChoice> = runCatching {
-        val rows=HerdrEnvelope.snapshot(HerdrEnvelope.parse(json))?.optJSONArray("workspaces")
+        val rows=HerdrEnvelope.snapshot(HerdrEnvelope.parse(RemoteMachines.localSnapshot(json)))?.optJSONArray("workspaces")
             ?: return emptyList()
         require(rows.length()<=4096)
         (0 until rows.length()).mapNotNull { i ->
