@@ -350,7 +350,8 @@ internal fun AgentFilesExplorer(
     val previewName = preview?.name ?: image?.name ?: unrenderableName
     val isDirectoryTitle = diff == null && preview == null && image == null && unrenderableName == null && folder != null
     val canUseEntries = state.canAct()
-    val showUp = isDirectoryTitle && openState.canGoBack && canUseEntries && error == null
+    // Going up is navigation, so it does not wait for the listing that would fill the page.
+    val showUp = isDirectoryTitle && openState.canGoBack && openState.isIdle
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val backFocus = remember { FocusRequester() }
@@ -447,7 +448,8 @@ internal fun AgentFilesExplorer(
                         }
                     }
                 }
-                isDirectoryTitle && error == null -> {
+                // An unlisted folder offers Retry and Up only; the header slot goes to Up.
+                isDirectoryTitle && error == null && !openState.listingUnread -> {
                     { key(folder) {
                         FilesFolderOptions(
                             enabled = canUseEntries, copyPath = AgentFiles.clipboardPath(folder),
@@ -527,6 +529,11 @@ internal fun AgentFilesExplorer(
                     busy = downloading,
                     detail = downloadMessage
                         ?: if (downloading) stringResource(R.string.agent_files_downloading) else null,
+                    modifier = Modifier.weight(1f),
+                )
+                openState.listingUnread -> AgentFilesStatus(
+                    message = stringResource(R.string.agent_files_folder_unread),
+                    onRetry = onRetry,
                     modifier = Modifier.weight(1f),
                 )
                 else -> key(folder) {

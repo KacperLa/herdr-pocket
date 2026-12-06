@@ -40,7 +40,7 @@ internal sealed interface FilesIntent {
 /** The folder behind the current view; its listing is [Unread] until the browser reads it. */
 internal sealed interface FilesListing {
     data object Unread : FilesListing
-    data class Read(val entries: List<AgentFileEntry>, val canGoBack: Boolean) : FilesListing
+    data class Read(val entries: List<AgentFileEntry>) : FilesListing
 }
 
 /** The folder/listing survives loading, failure and viewing, so Back keeps its existing meaning. */
@@ -51,6 +51,8 @@ internal sealed interface FilesMode {
         val folder: String?,
         val listing: FilesListing,
         val view: FilesView,
+        /** The folder has a parent inside its root; known from the path, before any listing. */
+        val canGoBack: Boolean = false,
         val notice: String? = null,
     ) : FilesMode
 }
@@ -64,11 +66,14 @@ internal sealed interface FilesView {
     data class Diff(val state: AgentGitDiffUiState) : FilesView
 }
 
-/** Open, idle folder with no dialog or transfer in flight. */
+/** The browsing view has no dialog or transfer on screen. */
+internal val FilesMode.Open.isIdle: Boolean
+    get() = (view as? FilesView.Browsing)?.let { it.prompt == null && it.transfer == null } == true
+
+/** Open, idle folder whose listing was read: its entries can be opened and changed. */
 internal fun FilesMode.canAct(): Boolean {
     val open = this as? FilesMode.Open ?: return false
-    val view = open.view as? FilesView.Browsing ?: return false
-    return view.prompt == null && view.transfer == null
+    return open.isIdle && open.listing is FilesListing.Read
 }
 
 internal fun FilesMode.isBusy(): Boolean {
@@ -79,5 +84,14 @@ internal fun FilesMode.isBusy(): Boolean {
 internal val FilesMode.Open.entries: List<AgentFileEntry>
     get() = (listing as? FilesListing.Read)?.entries ?: emptyList()
 
-internal val FilesMode.Open.canGoBack: Boolean
-    get() = (listing as? FilesListing.Read)?.canGoBack == true
+/** The folder is known but its columns are not: an empty list would claim the folder is empty. */
+internal val FilesMode.Open.listingUnread: Boolean
+    get() = view is FilesView.Browsing && listing is FilesListing.Unread
+
+/** Cancel the in-flight read: the folder stays known but unlisted, so Retry can still list it. */
+internal fun FilesMode.Open.cancelledRead(): FilesMode.Open = copy(view = FilesView.Browsing())
+
+/** Back keeps the folder known while dropping the unread column, so Retry can still list it. */
+internal fun FilesMode.Open.backAction(): FilesBackAction = filesBackAction(
+    folder != null, canGoBack, view is FilesView.Loading, view is FilesView.Viewing || view is FilesView.Failed,
+)

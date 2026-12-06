@@ -227,8 +227,11 @@ internal class AgentFilesController(
         fetchDiff(folder, GitDiffMode.ALL)
     }
 
-    private fun fetchedFolder(open: FilesMode.Open, path: String, listing: FilesListing): FilesMode.Open =
-        open.copy(folder = path, listing = listing, view = FilesView.Browsing())
+    private fun fetchedFolder(
+        open: FilesMode.Open, path: String, listing: FilesListing, canGoBack: Boolean,
+    ): FilesMode.Open = open.copy(
+        folder = path, listing = listing, canGoBack = canGoBack, view = FilesView.Browsing(),
+    )
 
     private fun fetch(target: FilesRead, canonical: Boolean = (mode as? FilesMode.Open)?.folder != null) {
         val route = route ?: return
@@ -256,8 +259,7 @@ internal class AgentFilesController(
                             result.entries.map {
                                 AgentFileEntry(it.name, it.directory, it.directory || it.regular, it.identity)
                             },
-                            canGoBack = target.parts.isNotEmpty(),
-                        ))
+                        ), canGoBack = target.parts.isNotEmpty())
                     }
                     is SftpRead.Preview -> {
                         downloadableFile = target
@@ -285,7 +287,7 @@ internal class AgentFilesController(
                         lastRead = file
                         downloadableFile = file
                         val name = target.parts.last()
-                        val base = fetchedFolder(open, result.folder, FilesListing.Unread)
+                        val base = fetchedFolder(open, result.folder, FilesListing.Unread, canGoBack = folder.isNotEmpty())
                         when (val content = result.content) {
                             is SftpRead.Preview -> base.copy(view = FilesView.Viewing(FilesContent.Text(
                                 AgentFilePreview(name, content.text, content.truncated, target.initialLine),
@@ -769,7 +771,12 @@ internal class AgentFilesController(
             retryDiff()
             return
         }
-        if (root == null) resolveRoot() else fetch(lastRead)
+        if (root == null) {
+            resolveRoot()
+            return
+        }
+        // An unread listing is retried as a folder; lastRead may point at a link's file.
+        fetch(if (open.listingUnread) FilesRead(folder) else lastRead)
     }
 
     fun back() {
@@ -793,13 +800,12 @@ internal class AgentFilesController(
             }
             return
         }
-        when (filesBackAction(open.folder != null, folder.isNotEmpty(), view is FilesView.Loading,
-            view is FilesView.Viewing || view is FilesView.Failed)) {
+        when (open.backAction()) {
             FilesBackAction.MENU -> close()
             FilesBackAction.CANCEL_READ -> {
                 request?.let(ssh::cancelFiles)
                 request = null
-                updateOpen { it.copy(view = FilesView.Browsing()) }
+                updateOpen { it.cancelledRead() }
             }
             FilesBackAction.FOLDER_CONTENTS -> {
                 downloadableFile = null

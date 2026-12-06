@@ -347,12 +347,19 @@ exclusive view. A link can open a single file without listing its folder, so Bac
 once instead of assuming it was already loaded. Diff switching, refresh and mode selection go
 through the controller; a new diff load cancels the previous lookup.
 
-JVM tests cover the mode/predicate behaviour (`FilesModeTest`, 9 tests). `assembleDebug`,
-`assembleRelease`, both unit-test tasks and `lintRelease` pass (358 tests, 0 lint errors); the
-standalone SSH harness source list is unchanged and still resolves. Not tested on a device: the
-save/upload pickers, `UploadForegroundService` start/release timing, provider document copy and
-cleanup, the rewritten files Compose branches, the diff viewer on a real repository, and a terminal
-link that opens a file outside the agent root.
+An unread listing stays recoverable. Cancelling a folder read keeps the folder and its parent
+(`FilesMode.Open.canGoBack`, derived from the path rather than the listing), drops only the
+in-flight view, and renders "this folder's contents aren't loaded" with Retry instead of an empty
+column. `canAct()` requires a read listing, so Upload, New Folder and entry actions stay disabled
+until the columns arrive; Up stays available because going up needs only the path.
+
+JVM tests cover the mode/predicate behaviour (`FilesModeTest`, 13 tests), including the two-Back
+sequence from a linked file: preview to folder read, cancel that read, then plain navigation.
+`assembleDebug`, `assembleRelease`, both unit-test tasks and `lintRelease` pass (362 tests, 0 lint
+errors); the standalone SSH harness source list is unchanged and still resolves. Not tested on a
+device: the unread-folder status, the save/upload pickers, `UploadForegroundService` start/release
+timing, provider document copy and cleanup, the rewritten files Compose branches, the diff viewer on
+a real repository, and a terminal link that opens a file outside the agent root.
 
 Handset check:
 
@@ -364,8 +371,11 @@ Handset check:
    folder listing, shows its notice, and blocks a second action while it runs.
 4. Start an upload, background Pocket, and return; the upload either finishes or reports the
    interruption notice, and the terminal still accepts input.
-5. Tap a terminal file link; the browser opens the file (and scrolls to its `:line`), Back returns
-   to the folder listing, and a link outside the agent root opens its own parent folder.
+5. Tap a terminal file link in a populated subfolder; the browser opens the file (and scrolls to its
+   `:line`), Back returns to the folder listing, and a link outside the agent root opens its own
+   parent folder. Press Back twice quickly so the second Back lands before the listing returns: the
+   page says the folder's contents aren't loaded, Up still works, Upload and New Folder stay
+   disabled, and Retry lists the folder.
 6. Open Git diff from the folder menu and from the agent menu; switch all/unstaged/staged, refresh,
    expand and collapse, then Back returns to the folder when opened from it, or out to the agent
    menu when opened there.
