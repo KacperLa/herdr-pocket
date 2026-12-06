@@ -46,8 +46,9 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
         data object TransportLost : Event
         data class Failed(val message: String) : Event
         data class OperationList(val id: Long, val stdout: ByteArray, val stderr: ByteArray, val exitStatus: Int?) : Event
+        data class OperationPreview(val id: Long, val text: String) : Event
         data class OperationSwitched(val id: Long) : Event
-        data class OperationFailed(val id: Long, val message: String, val tooLarge: Boolean = false) : Event
+        data class OperationFailed(val id: Long, val message: String, val tooLarge: Boolean = false, val preview: String = "") : Event
     }
 
     private data class Size(val columns: Int, val rows: Int, val px: Int, val py: Int)
@@ -62,13 +63,19 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
         private val remoteReady = if (remote) RemoteLaunchReady() else null
         @Volatile var frameReady = false
             private set
-        @Volatile var authentication = false
-            private set
+        private var lastPreview = ""
+        fun preview(): String = remoteReady?.preview().orEmpty()
+        fun previewUpdate(): String? {
+            if (remoteReady == null || frameReady) return null
+            val current = preview()
+            if (current == lastPreview) return null
+            lastPreview = current
+            return current
+        }
         fun observeOutput(bytes: ByteArray, offset: Int, count: Int, stderr: Boolean = false) {
             val ready = remoteReady
             if (ready != null) {
                 if (ready.observe(bytes, offset, count, stderr)) frameReady = true
-                if (ready.authentication) authentication = true
             } else if (!stderr && !frameReady && tuiFrame?.observe(bytes, offset, count) == true) {
                 frameReady = true
             }
@@ -782,12 +789,12 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                 }
                 val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMs)
                 while (operationActive(attempt, operation) && channel.isConnected &&
-                    !operation.overflow && !operation.authentication &&
+                    !operation.overflow &&
                     !(waitForFrame && operation.frameReady) &&
                     System.nanoTime() < end) Thread.sleep(15)
                 val old = synchronized(attempt.outputOrder) {
                     val previous = synchronized(lock) {
-                        val blocked = operation.authentication || (waitForFrame && !operation.frameReady)
+                        val blocked = waitForFrame && !operation.frameReady
                         if (active !== attempt || attempt.ending || attempt.switchOperation !== operation ||
                             operation.canceled || !session.isConnected || !channel.isConnected || operation.overflow ||
                             blocked
@@ -818,12 +825,10 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                         TuiAgents.attachFailure(operation.stderr.toByteArray(), exitStatus)
                     } else null
                     val remoteFailure = when {
-                        operation.authentication ->
-                            "The first host could not verify or sign in to that machine. Check its SSH access, then retry."
                         operation.remote && channel.isConnected && !operation.overflow && !operation.frameReady ->
-                            "The remote Herdr pane did not appear in time."
+                            "The remote pane did not open in time. Check that the first host can SSH to the destination without a prompt."
                         operation.remote -> attachFailure
-                            ?: "Could not open the remote Herdr pane."
+                            ?: "Unable to connect to the remote pane. Check that the first host can SSH to the destination without a prompt."
                         else -> null
                     }
                     val detail = remoteFailure ?: attachFailure ?: if(operation.tui && channel.isConnected &&
@@ -831,7 +836,8 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                     ) "Herdr did not send its first screen in time. Check the host's Herdr TUI version."
                     else "Could not attach the selected agent."
                     result = Event.OperationFailed(operation.id,
-                        if (attempt.channel == null) detail else "$detail The previous terminal was kept.")
+                        if (attempt.channel == null) detail else "$detail The previous terminal was kept.",
+                        preview = synchronized(attempt.outputOrder) { operation.preview() })
                 }
             }
         } catch (_: Exception) {
@@ -878,6 +884,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                             operation.pendingBytes += count
                             if (operation.remote || (!stderr && operation.tui))
                                 operation.observeOutput(bytes, offset, count, stderr)
+                            operation.previewUpdate()?.let { report(attempt, Event.OperationPreview(operation.id, it)) }
                         }
                     } else if (stderr) {
                         operation.stderr.write(bytes, offset, minOf(count, NON_PTY_STDERR_LIMIT - operation.stderr.size()))

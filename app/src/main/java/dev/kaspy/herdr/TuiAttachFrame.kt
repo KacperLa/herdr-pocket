@@ -22,8 +22,9 @@ internal class TuiAttachFrame {
     private var cleared = false
     private var ready = false
 
-    /** True after the sync block opens and until that block ends or the repaint completes. */
-    internal val insideFrame: Boolean get() = inFrame
+    /** Stop previewing raw output as soon as any synchronized block opens. */
+    internal var hasStarted: Boolean = false
+        private set
 
     fun observe(bytes: ByteArray, offset: Int = 0, count: Int = bytes.size-offset): Boolean {
         if (ready) return true
@@ -33,6 +34,7 @@ internal class TuiAttachFrame {
                 startMatch = advance(Start, StartOverlap, startMatch, value)
                 if (startMatch == Start.size) {
                     inFrame = true
+                    hasStarted = true
                     cleared = false
                     clearMatch = 0
                     endMatch = 0

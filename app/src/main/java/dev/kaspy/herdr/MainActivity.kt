@@ -110,7 +110,7 @@ import java.io.FileNotFoundException
 import kotlin.math.abs
 import kotlin.math.ceil
 
-internal data class TerminalOpeningUi(val title:String,val agentChrome:Boolean)
+internal data class TerminalOpeningUi(val title:String,val agentChrome:Boolean,val remote:Boolean=false)
 
 class PocketModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("workspace", 0)
@@ -311,6 +311,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
 
     internal fun chooseLucidOrTerminal(session:CoreSession) {
         if(switchBusy || checkingLucid || !showAgentSwitcher || sshNavigation!=SshNavigation.Session) return
+        clearRemoteAttachNotice()
         if(session.remoteMachine!=null) {chooseAgent(session);return}
         val requested=session.tuiLocation
         if(requested==null || !switchingTuiAgents) {chooseAgent(session);return}
@@ -1236,6 +1237,15 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         data class VerifyNewPane(val location:TuiLocation):TuiRosterWork
     }
     private var tuiWork:TuiRosterWork?=null
+    internal var remoteAttachPreview by mutableStateOf("")
+        private set
+    internal var remoteAttachFailure by mutableStateOf<String?>(null)
+        private set
+
+    private fun clearRemoteAttachNotice() {
+        remoteAttachPreview=""
+        remoteAttachFailure=null
+    }
     var switchMessage by mutableStateOf("")
         private set
     private var switchOperation by mutableStateOf<Long?>(null)
@@ -1251,7 +1261,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     private var initialTerminalOpening by mutableStateOf<TerminalOpeningUi?>(null)
 
     internal val terminalOpening:TerminalOpeningUi? get() {
-        if(switchOperation!=null) switchCandidate?.let {return TerminalOpeningUi(it.name,agentChrome=true)}
+        if(switchOperation!=null) switchCandidate?.let {return TerminalOpeningUi(it.name,agentChrome=true,remote=pendingRemoteLaunch!=null)}
         return initialTerminalOpening.takeIf {busy && !terminalVisible}
     }
 
@@ -1647,6 +1657,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshAgents():Boolean {
         if(!canRefreshAgents || checkingLucid) return false
+        clearRemoteAttachNotice()
         cancelRemoteProbes()
         lucidRetryTarget=null
         prefetchLucid()
@@ -1755,6 +1766,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     fun chooseAgent(session:CoreSession) {
         lucidRosterRecovery=null
         if(!showAgentSwitcher || switchBusy) return
+        clearRemoteAttachNotice()
         when(val open=remoteOpen(session)) {
             is RemoteOpen.Unavailable -> {switchMessage=open.message;return}
             is RemoteOpen.Launch -> {
@@ -1912,6 +1924,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         cancelRemoteProbes()
         releaseRosterRead()
         rosterLoad.cancelCatalog()
+        clearRemoteAttachNotice()
         pendingRemoteLaunch=remoteCommand
         if(showSessionPicker) {attachFromColdRoster(session,newlyCreated);return}
         val target=resume ?: return
@@ -1938,6 +1951,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun switchFailed(id:Long,message:String) {
+        if(pendingRemoteLaunch!=null) remoteAttachFailure=message
         pendingRemoteLaunch=null
         clearColdAttach()
         if(switchOperation==id) switchOperation=null
@@ -2114,6 +2128,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                 if(!ssh.cancelOperation(operation)) return
                 sshOperations.take(operation)
                 clearColdAttach()
+                clearRemoteAttachNotice()
                 switchMessage=""
                 return
             }
@@ -2178,6 +2193,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         tuiWork=null
         nextRosterNotice=null
         switchMessage=""
+        clearRemoteAttachNotice()
     }
 
     private fun acceptSwitch() {
@@ -2366,7 +2382,14 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             }
             is SshSession.Event.OperationList -> sshOperations.handle(event.id,SshOperationResult.Listed(event))
             is SshSession.Event.OperationSwitched -> sshOperations.handle(event.id,SshOperationResult.Switched(event))
-            is SshSession.Event.OperationFailed -> sshOperations.handle(event.id,SshOperationResult.Failed(event.message,event.tooLarge))
+            is SshSession.Event.OperationPreview -> if (switchOperation==event.id && pendingRemoteLaunch!=null) {
+                remoteAttachPreview=event.text
+            }
+            is SshSession.Event.OperationFailed -> {
+                if (switchOperation==event.id && pendingRemoteLaunch!=null && event.preview.isNotEmpty())
+                    remoteAttachPreview=event.preview
+                sshOperations.handle(event.id,SshOperationResult.Failed(event.message,event.tooLarge))
+            }
             is SshSession.Event.TerminalEnded -> returnToRosterAfterTerminalEnded(event)
             is SshSession.Event.TransportLost -> {
                 if(sshNavigation==SshNavigation.LucidChat) closeLucidChat()
@@ -3215,7 +3238,7 @@ private fun ConnectionSection(title:Int,content:@Composable androidx.compose.fou
 }
 
 @Composable private fun TerminalPanel(
-    m:PocketModel, modifier:Modifier, suspended:Boolean=false, opening:Boolean=false, overlay:@Composable BoxScope.()->Unit = {},
+    m:PocketModel, modifier:Modifier, suspended:Boolean=false, opening:Boolean=false, remoteOpening:Boolean=false, overlay:@Composable BoxScope.()->Unit = {},
 ) {
     // Termlib displays the IME when showSoftKeyboard becomes true. Scope this to the
     // displayed terminal, never saved across navigation, replacement, or Activity recreation.
@@ -3242,9 +3265,29 @@ private fun ConnectionSection(title:Int,content:@Composable androidx.compose.fou
     val terminalModifier=if(suspended) modifier.clearAndSetSemantics {hideFromAccessibility()} else modifier
     Column(terminalModifier) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            // A switch retains the previous renderer so it can recover on failure.
-            // Do not mount its view underneath the new terminal's chrome.
-            if(opening) {
+            if(remoteOpening) {
+                if(m.terminalVisible) {
+                    TerminalBody(m,Modifier.fillMaxSize().clearAndSetSemantics { hideFromAccessibility() },
+                        keyboardRequested=false,interactive=false,modifiers=modifiers,
+                        onRequestKeyboard={},onKeyboardVisibility={})
+                }
+                Box(Modifier.matchParentSize().background(PocketBlack.copy(alpha=.72f)).pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while(true) awaitPointerEvent().changes.forEach { it.consume() }
+                    }
+                })
+                Surface(Modifier.align(Alignment.Center).padding(20.dp).fillMaxWidth(),
+                    shape=PocketPanelShape,color=PocketBlack,border=BorderStroke(1.dp,PocketOutline)) {
+                    Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                            CircularProgressIndicator(Modifier.size(24.dp),strokeWidth=2.dp)
+                            Text("Connecting to remote pane…",style=MaterialTheme.typography.titleMedium,
+                                modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})
+                        }
+                        if(m.remoteAttachPreview.isNotBlank()) RemoteAttachOutput(m.remoteAttachPreview)
+                    }
+                }
+            } else if(opening) {
                 val label=stringResource(R.string.terminal_opening)
                 Box(Modifier.matchParentSize().background(PocketBlack),contentAlignment=Alignment.Center) {
                     CircularProgressIndicator(
@@ -3568,6 +3611,11 @@ private data class PendingTerminalLink(val target:TerminalLinkTarget,val route:R
     }
 }
 
+@Composable private fun RemoteAttachOutput(output:String) {
+    Text(output,Modifier.fillMaxWidth().heightIn(max=160.dp).verticalScroll(rememberScrollState()),
+        style=MaterialTheme.typography.bodyMedium,fontFamily=androidx.compose.ui.text.font.FontFamily.Monospace)
+}
+
 @Composable private fun CoreTerminal(m:PocketModel,saveFile:()->Unit,uploadFile:()->Unit,opening:TerminalOpeningUi?,onBack:()->Unit) {
     val filesOpen = m.files.isOpen
     val menuOpen = m.agentMenuOpen
@@ -3593,7 +3641,7 @@ private data class PendingTerminalLink(val target:TerminalLinkTarget,val route:R
     } else Modifier
     Box(Modifier.fillMaxSize().safeDrawingPadding()) {
         TerminalPanel(m,Modifier.fillMaxSize().imePadding().then(restoreAction),
-            suspended=menuOpen || filesOpen,opening=opening!=null) {
+            suspended=menuOpen || filesOpen,opening=opening!=null,remoteOpening=opening?.remote==true) {
             if(!headerHidden && !menuOpen && !filesOpen) {
                 val hideAction=if(interactiveHeader) Modifier.semantics {
                     customActions=listOf(CustomAccessibilityAction(hideHeader) {headerHidden=true;true})
@@ -3661,6 +3709,12 @@ internal val pinnedStripArrangement = Arrangement.spacedBy(8.dp, Alignment.Cente
     }
     var showCreateOptions by remember {mutableStateOf(false)}
     var chooseWorkspace by remember {mutableStateOf(false)}
+    var showRemoteAttachOutput by remember {mutableStateOf(false)}
+    if(showRemoteAttachOutput && m.remoteAttachPreview.isNotBlank()) {
+        PocketDialog(onDismissRequest={showRemoteAttachOutput=false},title={Text("SSH output")},
+            text={RemoteAttachOutput(m.remoteAttachPreview)},
+            confirmButton={TextButton(onClick={showRemoteAttachOutput=false}) {Text("Done")}})
+    }
     BackHandler(onBack=when {
         chooseWorkspace -> { {chooseWorkspace=false} }
         m.renamingAgent!=null -> m::cancelRename
@@ -3703,7 +3757,7 @@ internal val pinnedStripArrangement = Arrangement.spacedBy(8.dp, Alignment.Cente
     var toolbarPx by remember {mutableIntStateOf(0)}
     val toolbarHeight=maxOf(64.dp,with(LocalDensity.current) {toolbarPx.toDp()})
     val fadeHeight=toolbarHeight+18.dp
-    val notice=agentRosterBanner(m.connectingRoster,m.checkingLucid,m.switchMessage)
+    val notice=agentRosterBanner(m.connectingRoster,m.checkingLucid,m.remoteAttachFailure ?: m.switchMessage)
     var noticePx by remember {mutableIntStateOf(0)}
     val noticeHeight=if(notice==null) 0.dp else with(LocalDensity.current) {noticePx.toDp()}
     val controlsBottom=toolbarHeight+noticeHeight
@@ -3853,6 +3907,9 @@ internal val pinnedStripArrangement = Arrangement.spacedBy(8.dp, Alignment.Cente
                         Row(verticalAlignment=Alignment.CenterVertically) {
                             Text(notice,fontSize=16.sp,modifier=Modifier.weight(1f).semantics {liveRegion=LiveRegionMode.Polite})
                             if(m.checkingLucid || m.connectingRoster) CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
+                        }
+                        if(m.remoteAttachFailure!=null && m.remoteAttachPreview.isNotBlank()) TextButton(onClick={showRemoteAttachOutput=true}) {
+                            Text("Show SSH output")
                         }
                         if(m.canRetryLucid) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
                             TextButton(onClick=m::openLucidRetryTerminal) {Text(stringResource(R.string.roster_open_terminal))}
