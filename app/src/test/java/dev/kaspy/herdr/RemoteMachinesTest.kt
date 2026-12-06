@@ -107,28 +107,27 @@ class RemoteMachinesTest {
         assertTrue(rosterMachineGroups(emptyList(), listed, "", SpaceStatusFilter.ALL).any { it.title == "M8" })
     }
 
-    @Test fun launchUsesRemoteAndRejectsUnsafeOrOfflineTargets() {
+    @Test fun jumpAttachesTheSelectedPaneAndUsesOnlyExplicitDestination() {
         val online = sample(build, "Build", "dev@workbox", "default", RemoteConnection.ONLINE)
-        val named = online.copy(session = "agents", target = "dev@work box")
-        assertFalse(TuiAgents.remoteLaunchCommand(online).command.contains("--session"))
-        assertTrue(TuiAgents.remoteLaunchCommand(online).command.contains("'--remote'"))
-        assertTrue(TuiAgents.remoteLaunchCommand(online).command.contains("'dev@workbox'"))
-        val namedCommand = TuiAgents.remoteLaunchCommand(named).command
-        val sessionAt = namedCommand.indexOf(ShellCommand.quote("--session"))
-        val remoteAt = namedCommand.indexOf(ShellCommand.quote("--remote"))
-        assertTrue(sessionAt >= 0 && remoteAt > sessionAt)
-        assertTrue(namedCommand.contains(ShellCommand.quote("agents")))
-        assertTrue(namedCommand.contains(ShellCommand.quote("dev@work box")))
-        assertTrue(runCatching { TuiAgents.remoteLaunchCommand(online.copy(target = "-oProxyCommand=id")) }.isFailure)
-        assertFalse(RemoteMachines.safeTarget("dev@o'brien"))
-        assertFalse(RemoteMachines.safeTarget("dev@ho\\st"))
-        assertTrue(RemoteMachines.safeTarget("ssh://dev@work box:2222/[1]"))
-        assertTrue(runCatching { TuiAgents.attachCommand("remote:$build:term_same") }.isFailure)
-        val unavailable = remoteOpen(CoreSession("remote:$build:term", "Agent", "live", "Codex", null,
-            remoteMachine = online.copy(connection = RemoteConnection.DISABLED)))
-        assertTrue(unavailable is RemoteOpen.Unavailable)
-        val launch = remoteOpen(CoreSession("remote:$build:term", "Agent", "live", "Codex", null, remoteMachine = online))
-        assertTrue(launch is RemoteOpen.Launch)
+        val address="remote:$build:term_selected"
+        val cmd=TuiAgents.remotePaneCommand(online,address)
+        assertEquals(TuiAgents.attachCommand("term_selected","default"),cmd)
+        assertEquals(TuiAgents.attachCommand("term_selected","agents"),
+            TuiAgents.remotePaneCommand(online.copy(session="agents"),address))
+        assertTrue(runCatching {TuiAgents.remotePaneCommand(online,"remote:$auth:term_selected")}.isFailure)
+        assertTrue(runCatching {TuiAgents.remotePaneCommand(online,"remote:$build:-term")}.isFailure)
+        val row=CoreSession(address, "Agent", "live", "Codex", null,remoteMachine=online)
+        assertEquals(RemoteOpen.Launch(cmd),remoteOpen(row))
+        assertTrue(remoteOpen(row.copy(remoteMachine=online.copy(connection=RemoteConnection.DISABLED))) is RemoteOpen.Unavailable)
+
+        assertEquals(SshConfig("workbox",22,"dev",null),jumpDestination("dev@workbox","relay"))
+        assertEquals(SshConfig("workbox",2022,"dev",null),jumpDestination("ssh://dev@workbox:2022","relay"))
+        assertEquals(SshConfig("workbox",22,"relay",null),jumpDestination("workbox","relay"))
+        assertEquals(2022,jumpDestination("ssh://dev@[::1]:2022","relay")?.port)
+        for (unsafe in listOf("-oProxyCommand=id","bad host","host;whoami","ssh://user:pass@host",
+                "ssh://dev@host:","ssh://dev@host:0","ssh://dev@host/path","ssh://dev@host#frag",
+                "ssh://dev@host?x=1","dev@@host","dev@host:2222","ssh://dev%20@host"))
+            assertNull(unsafe,jumpDestination(unsafe,"relay"))
     }
 
     @Test fun rememberedSnapshotStaysVisibleWithAgeWhileTheMachineIsUnreachable() {

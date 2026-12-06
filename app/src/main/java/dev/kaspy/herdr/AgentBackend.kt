@@ -96,19 +96,10 @@ internal object TuiAgents {
         return resolve(listOf("terminal","attach",address),session,minimumVersion,viaStdin=false)
     }
 
-    /**
-     * Opens the saved machine's Herdr session. Herdr rejects `terminal attach`
-     * through `--machine`; `--remote` is the supported way to show that machine.
-     */
-    fun remoteLaunchCommand(machine:RemoteMachine):RemoteCommand {
-        require(machine.connection==RemoteConnection.ONLINE)
-        require(Regex("[0-9a-f]{32}").matches(machine.id))
-        require(RemoteMachines.safeTarget(machine.target))
-        val session=machine.session.takeUnless {it=="default"}?.also { require(parseSession(it)==it) }
-        return resolve(buildList {
-            if(session!=null) { add("--session"); add(session) }
-            add("--remote"); add(machine.target)
-        },null,viaStdin=false)
+    /** Only the destination sees its raw terminal ID. Namespaced roster IDs never reach the CLI. */
+    fun remotePaneCommand(machine:RemoteMachine,address:String):RemoteCommand {
+        require(machine.connection==RemoteConnection.ONLINE && remoteSessionMachineId(address)==machine.id)
+        return attachCommand(address.removePrefix("remote:${machine.id}:"),machine.session)
     }
 
     fun machines(catalog:String):List<RemoteMachine> = RemoteMachines.parseCatalog(catalog).orEmpty()

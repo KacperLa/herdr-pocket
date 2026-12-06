@@ -47,31 +47,27 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
         data class Failed(val message: String) : Event
         data class OperationList(val id: Long, val stdout: ByteArray, val stderr: ByteArray, val exitStatus: Int?) : Event
         data class OperationSwitched(val id: Long) : Event
-        data class OperationFailed(val id: Long, val message: String, val tooLarge: Boolean = false) : Event
+        data class OperationFailed(val id: Long, val message: String, val tooLarge: Boolean = false, val rejectedJumpPin:String?=null) : Event
+    }
+
+    private class JumpCredentials(val config:SshConfig,val key:ByteArray?,val passphrase:ByteArray?) {
+        fun clear() {key?.fill(0);passphrase?.fill(0)}
     }
 
     private data class Size(val columns: Int, val rows: Int, val px: Int, val py: Int)
 
     private class Operation(
-        val id: Long, val switchSize: Size?, val tui:Boolean, val remote:Boolean,
+        val id: Long, val switchSize: Size?, val tui:Boolean,
         val deadlineMs: Long,
     ) {
         @Volatile var canceled = false
         @Volatile var overflow = false
-        private val tuiFrame = if (tui && !remote) TuiAttachFrame() else null
-        private val remoteReady = if (remote) RemoteLaunchReady() else null
+        @Volatile var jumpProxy:SshJumpProxy? = null
+        private val tuiFrame = if(tui) TuiAttachFrame() else null
         @Volatile var frameReady = false
             private set
-        @Volatile var authentication = false
-            private set
-        fun observeOutput(bytes: ByteArray, offset: Int, count: Int, stderr: Boolean = false) {
-            val ready = remoteReady
-            if (ready != null) {
-                if (ready.observe(bytes, offset, count, stderr)) frameReady = true
-                if (ready.authentication) authentication = true
-            } else if (!stderr && !frameReady && tuiFrame?.observe(bytes, offset, count) == true) {
-                frameReady = true
-            }
+        fun observeOutput(bytes:ByteArray,offset:Int,count:Int) {
+            if(!frameReady && tuiFrame?.observe(bytes,offset,count)==true) frameReady=true
         }
         val stdout = ByteArrayOutputStream()
         val stderr = ByteArrayOutputStream()
@@ -86,6 +82,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
         @Volatile var socket: Socket? = null
         @Volatile var channel: ChannelExec? = null
         @Volatile var session: com.jcraft.jsch.Session? = null
+        var paneSession:com.jcraft.jsch.Session? = null // guarded by lock
         val outputOrder = Any()
         var switchOperation: Operation? = null  // guarded by the transport lock
         val listOperations = LinkedHashMap<Long, Operation>()  // guarded by the transport lock
@@ -679,8 +676,18 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
     ): Long? = startOperation(command, null, deadlineMs = deadlineMs)
 
     /** Stage a new PTY; the current PTY remains active until the replacement commits. */
-    internal fun switchPty(command: RemoteCommand, columns: Int = 80, rows: Int = 24, tui:Boolean=false, remote:Boolean=false): Long? =
-        startOperation(command, size(columns, rows, 0, 0), tui, remote)
+    internal fun switchPty(command: RemoteCommand, columns: Int = 80, rows: Int = 24, tui:Boolean=false): Long? =
+        startOperation(command, size(columns, rows, 0, 0), tui)
+
+    internal fun switchJumpPty(command:RemoteCommand,columns:Int,rows:Int,destination:SshConfig,
+        key:ByteArray,passphrase:ByteArray?):Long? {
+        val pin=destination.expectedPin
+        require(pin==null || isSshSha256Pin(pin))
+        val credentials=JumpCredentials(destination,if(pin==null) null else key.copyOf(),
+            if(pin==null) null else passphrase?.copyOf())
+        return startOperation(command,size(columns,rows,0,0),tui=true,jump=credentials)
+            .also { if(it==null) credentials.clear() }
+    }
 
     /**
      * Cancel only the pending operation, not the authenticated transport or current PTY.
@@ -694,13 +701,15 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
             ?: return@synchronized false
         if (operation.canceled) return@synchronized false
         operation.canceled = true
+        operation.jumpProxy?.let {proxy -> deadline.execute {proxy.close()} }
         if (attempt.switchOperation === operation) attempt.switchOperation = null
         true
     }
 
     private fun startOperation(
-        command: RemoteCommand, switchSize: Size?, tui:Boolean=false, remote:Boolean=false,
+        command: RemoteCommand, switchSize: Size?, tui:Boolean=false,
         deadlineMs: Long = NON_PTY_DEADLINE_SECONDS * 1000L,
+        jump:JumpCredentials?=null,
     ): Long? {
         require(command.command.isNotBlank() && '\u0000' !in command.command) { "A terminal command is required." }
         return synchronized(lock) {
@@ -719,10 +728,10 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                 if (attempt.switchOperation != null ||
                     attempt.listOperations.size >= MAX_LIST_OPERATIONS) return@synchronized null
             }
-            val operation = Operation(++nextOperation, switchSize, tui, remote, deadlineMs)
+            val operation = Operation(++nextOperation, switchSize, tui, deadlineMs)
             if (switchSize != null) attempt.switchOperation = operation
             else attempt.listOperations[operation.id] = operation
-            operations.execute { runOperation(attempt, session, operation, command) }
+            operations.execute { runOperation(attempt, session, operation, command,jump) }
             operation.id
         }
     }
@@ -734,14 +743,39 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
     }
 
     private fun runOperation(
-        attempt: Attempt, session: com.jcraft.jsch.Session, operation: Operation, command: RemoteCommand
+        attempt: Attempt, session: com.jcraft.jsch.Session, operation: Operation, command: RemoteCommand,
+        jump:JumpCredentials?,
     ) {
         var opened: ChannelExec? = null
         var swapped = false
         var result: Event? = null
+        var destinationSession:com.jcraft.jsch.Session?=null
+        val destinationPin=jump?.let {PinnedHostKey(it.config.expectedPin)}
         try {
             if (!operationActive(attempt, operation)) return
-            val channel = session.openChannel("exec") as ChannelExec
+            if(jump!=null && destinationPin!=null) {
+                val client=SshTransport.newClient()
+                val proxy=SshJumpProxy(session)
+                operation.jumpProxy=proxy
+                if(!operationActive(attempt,operation)) return
+                val timeout=deadline.schedule({proxy.close()},SshTiming.foreground.connectMs.toLong(),TimeUnit.MILLISECONDS)
+                try {
+                    jump.key?.let {SshTransport.addIdentity(client,it,jump.passphrase)}
+                    val config=jump.config
+                    destinationSession=client.getSession(config.user,config.host,config.port).apply {
+                        setProxy(proxy)
+                        SshTransport.configure(this,destinationPin,SshTiming.foreground)
+                    }
+                    destinationSession.connect(SshTiming.foreground.connectMs)
+                    check(destinationPin.accepted)
+                } finally {
+                    timeout.cancel(false)
+                    jump.clear()
+                    runCatching {client.removeAllIdentity()}
+                }
+                if(!operationActive(attempt,operation)) return
+            }
+            val channel = (destinationSession?:session).openChannel("exec") as ChannelExec
             opened = channel
             channel.setAgentForwarding(false)
             val switchSize = operation.switchSize
@@ -769,33 +803,24 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                     }
                 }
             } else {
-                // SSH exec acknowledgement and raw-mode setup do not confirm that
-                // Herdr granted this attachment. Keep the old PTY until a complete
-                // first TUI repaint arrives. A remote launch waits for that same
-                // frame, or for an SSH sign-in prompt, and never uses the short
-                // Core grace period. Core itself keeps that grace period.
-                val waitForFrame = operation.tui || operation.remote
-                val waitMs = when {
-                    operation.remote -> REMOTE_TUI_READY_TIMEOUT_MS
-                    operation.tui -> TUI_ATTACH_READY_TIMEOUT_MS
-                    else -> SWITCH_GRACE_MS
-                }
-                val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMs)
-                while (operationActive(attempt, operation) && channel.isConnected &&
-                    !operation.overflow && !operation.authentication &&
-                    !(waitForFrame && operation.frameReady) &&
-                    System.nanoTime() < end) Thread.sleep(15)
+                // A regular or jumped Herdr attach owns the pane only after its first repaint.
+                val waitForFrame=operation.tui
+                val waitMs=if(waitForFrame) TUI_ATTACH_READY_TIMEOUT_MS else SWITCH_GRACE_MS
+                val end=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(waitMs)
+                while(operationActive(attempt,operation) && channel.isConnected && !operation.overflow &&
+                    !(waitForFrame && operation.frameReady) && System.nanoTime()<end) Thread.sleep(15)
                 val old = synchronized(attempt.outputOrder) {
                     val previous = synchronized(lock) {
-                        val blocked = operation.authentication || (waitForFrame && !operation.frameReady)
+                        val blocked = waitForFrame && !operation.frameReady
                         if (active !== attempt || attempt.ending || attempt.switchOperation !== operation ||
                             operation.canceled || !session.isConnected || !channel.isConnected || operation.overflow ||
                             blocked
                         ) null else {
-                            val previous = attempt.channel
-                            if (previous == null) attempt.desiredSize = switchSize
+                            val previous = attempt.channel to attempt.paneSession
+                            if (previous.first == null) attempt.desiredSize = switchSize
                             attempt.pty = true
                             attempt.channel = channel
+                            attempt.paneSession = destinationSession
                             attempt.input = stdin
                             attempt.switchOperation = null
                             swapped = true
@@ -811,20 +836,13 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                 }
                 if (swapped) {
                     if (attempt.desiredSize != switchSize) resizePending(attempt)
-                    runCatching { old?.disconnect() }
+                    runCatching { old?.first?.disconnect() }
+                    runCatching { old?.second?.disconnect() }
                 } else {
-                    val remoteFailure = when {
-                        operation.authentication ->
-                            "That machine asked for SSH authentication. Sign in from the Herdr terminal, then refresh."
-                        operation.remote && channel.isConnected && !operation.overflow && !operation.frameReady ->
-                            "The remote Herdr session did not appear in time."
-                        operation.remote -> "Could not open the remote Herdr session."
-                        else -> null
-                    }
-                    val tuiFailure=if(operation.tui && remoteFailure==null) synchronized(attempt.outputOrder) {
+                    val tuiFailure=if(operation.tui) synchronized(attempt.outputOrder) {
                         TuiAgents.attachFailure(operation.stderr.toByteArray())
                     } else null
-                    val detail = remoteFailure ?: tuiFailure ?: if(operation.tui && channel.isConnected &&
+                    val detail = tuiFailure ?: if(operation.tui && channel.isConnected &&
                         !operation.overflow && !operation.frameReady
                     ) "Herdr did not send its first screen in time. Check the host's Herdr TUI version."
                     else "Could not attach the selected agent."
@@ -833,12 +851,28 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                 }
             }
         } catch (_: Exception) {
-            result = Event.OperationFailed(operation.id, if (operation.switchSize == null)
+            val rejected=destinationPin?.rejected
+            val jumpFailure=when {
+                jump==null -> null
+                rejected!=null && jump.config.expectedPin!=null ->
+                    "The destination’s SSH identity changed. Verify its fingerprint before retrying."
+                rejected!=null -> "Verify the destination’s SSH fingerprint before connecting."
+                destinationPin?.accepted==true && destinationSession?.isConnected!=true ->
+                    "The destination did not accept this SSH key or the connection closed."
+                else -> "Could not reach the destination through the first host. Check SSH forwarding and the saved address."
+            }
+            result = Event.OperationFailed(operation.id, jumpFailure ?: if (operation.switchSize == null)
                 "Could not open a session-list channel." else
                 if (attempt.channel == null) "Could not attach the selected agent."
-                else "Could not attach the selected agent; the previous terminal was kept.")
+                else "Could not attach the selected agent; the previous terminal was kept.",rejectedJumpPin=rejected)
         } finally {
-            if (!swapped) runCatching { opened?.disconnect() }
+            jump?.clear()
+            if (!swapped) {
+                runCatching { opened?.disconnect() }
+                runCatching {destinationSession?.disconnect()}
+                runCatching {operation.jumpProxy?.close()}
+            }
+            operation.jumpProxy=null
             val deliver = synchronized(lock) {
                 val removed = if (operation.switchSize != null) {
                     (attempt.switchOperation === operation).also { if (it) attempt.switchOperation = null }
@@ -866,7 +900,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                     if (!operationActive(attempt, operation) || operation.overflow) return
                     if (operation.switchSize != null) {
                         // A remote SSH PTY can merge command diagnostics into stdout.
-                        if ((operation.tui || operation.remote) && operation.stderr.size()<NON_PTY_STDERR_LIMIT)
+                        if (operation.tui && operation.stderr.size()<NON_PTY_STDERR_LIMIT)
                             operation.stderr.write(bytes, offset, minOf(count, NON_PTY_STDERR_LIMIT-operation.stderr.size()))
                         if (count > NON_PTY_STDOUT_LIMIT - operation.pendingBytes) {
                             operation.overflow = true
@@ -874,8 +908,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                             val data = bytes.copyOfRange(offset, offset + count)
                             operation.pending += if (stderr) Event.ErrorOutput(data) else Event.Output(data)
                             operation.pendingBytes += count
-                            if (operation.remote || (!stderr && operation.tui))
-                                operation.observeOutput(bytes, offset, count, stderr)
+                            if (!stderr && operation.tui) operation.observeOutput(bytes,offset,count)
                         }
                     } else if (stderr) {
                         operation.stderr.write(bytes, offset, minOf(count, NON_PTY_STDERR_LIMIT - operation.stderr.size()))
@@ -1066,6 +1099,8 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
             attempt.input = null
             attempt.socket?.let(::closeSocket)
             runCatching { attempt.channel?.disconnect() }
+            val paneSession=synchronized(lock) {attempt.paneSession.also {attempt.paneSession=null}}
+            runCatching { paneSession?.disconnect() }
             runCatching { session?.disconnect() }
             runCatching { client.removeAllIdentity() }
             synchronized(lock) { if (active === attempt) active = null }
@@ -1082,6 +1117,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
     private fun awaitManagedHost(attempt: Attempt, session: com.jcraft.jsch.Session): Event? {
         while (true) {
             val keepRunning = synchronized(attempt.outputOrder) {
+                var endedPaneSession:com.jcraft.jsch.Session?=null
                 val ended = synchronized(lock) {
                     if (active !== attempt || !session.isConnected ||
                         attempt.transportReadFailed || attempt.socket?.isClosed == true
@@ -1093,12 +1129,15 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                         // Let an in-flight switch commit or fail before clearing its old PTY.
                         if (channel?.isClosed == true && attempt.switchOperation == null) {
                             attempt.channel = null
+                            endedPaneSession=attempt.paneSession
+                            attempt.paneSession=null
                             attempt.input = null
                             attempt.pty = false
                             Event.TerminalEnded(channel, channel.exitStatus.takeIf { it >= 0 })
                         } else null
                     }
                 }
+                runCatching {endedPaneSession?.disconnect()}
                 ended?.let { report(attempt, it) }
                 !attempt.ending
             }
@@ -1168,8 +1207,6 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
         // A stalled or incompatible TUI that never renders is not safe to
         // promote. This is only a failure deadline, not a fixed switch delay.
         const val TUI_ATTACH_READY_TIMEOUT_MS = 12_000L
-        // Nested SSH plus the remote Herdr process can outlast a direct attach.
-        const val REMOTE_TUI_READY_TIMEOUT_MS = 20_000L
         const val NON_PTY_DEADLINE_SECONDS = 30L
         const val NON_PTY_STDOUT_LIMIT = 1024 * 1024
         const val NON_PTY_STDERR_LIMIT = 8192

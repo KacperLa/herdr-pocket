@@ -1218,7 +1218,42 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     private var remoteProbeGeneration=0
     internal var activeRemoteSession by mutableStateOf(false)
         private set
-    private var pendingRemoteLaunch:RemoteCommand?=null
+    private data class JumpAttach(val command:RemoteCommand,val destination:SshConfig)
+    internal data class JumpTrust(val offer:HostTrustOffer,val row:CoreSession)
+    internal var jumpTrust by mutableStateOf<JumpTrust?>(null)
+        private set
+    private var pendingRemoteLaunch:JumpAttach?=null
+
+    internal fun cancelJumpTrust() {jumpTrust=null}
+
+    internal fun acceptJumpTrust(request:JumpTrust) {
+        if(jumpTrust!==request) return
+        jumpTrust=null
+        val row=switchSessions.firstOrNull {it.address==request.row.address && it.remoteMachine?.target==request.row.remoteMachine?.target &&
+            it.remoteMachine?.session==request.row.remoteMachine?.session} ?: return
+        if(!showAgentSwitcher || switchBusy || !hostTrust.accept(request.offer,request.offer.endpoint,generation)) return
+        pinRevision++
+        chooseAgent(row)
+    }
+
+    private fun jumpAttachFor(row:CoreSession,command:RemoteCommand):JumpAttach? {
+        val relayUser=resume?.config?.user ?: coldRosterLease()?.config?.user ?: return null
+        val destination=jumpDestination(row.remoteMachine?.target ?: return null,relayUser) ?: return null
+        val endpoint=HostEndpoint.parse(destination.host,destination.port.toString()) ?: return null
+        return JumpAttach(command,destination.copy(expectedPin=hostTrust.pin(endpoint)))
+    }
+
+    private fun finishAttachFailure(operation:Long,result:SshOperationResult.Failed) {
+        val jump=pendingRemoteLaunch
+        val row=switchCandidate
+        switchFailed(operation,result.message)
+        if(jump!=null && row!=null && jump.destination.expectedPin==null && showAgentSwitcher) {
+            val pin=result.rejectedJumpPin ?: return
+            val endpoint=HostEndpoint.parse(jump.destination.host,jump.destination.port.toString()) ?: return
+            hostTrust.offer(endpoint,pin,generation)?.let {jumpTrust=JumpTrust(it,row)}
+        }
+    }
+
     private data class CoreShellCreate(val name:String,val readingRoster:Boolean=false)
     private var coreShellCreate:CoreShellCreate?=null
     private var switchingNewTerminal=false
@@ -1773,7 +1808,12 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                         AgentSelection.SWITCH -> Unit
                     }
                 } else if(session !in switchSessions || session.state!="live") return
-                startTerminalSwitch(session,remoteCommand=open.command)
+                val jump=jumpAttachFor(session,open.command)
+                if(jump==null) {
+                    switchMessage="The saved machine needs a reachable SSH hostname and username. Use user@host or ssh://user@host:port."
+                    return
+                }
+                startTerminalSwitch(session,jump=jump)
                 return
             }
             null -> Unit
@@ -1877,9 +1917,9 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     private fun attachFromColdRoster(session:CoreSession,newlyCreated:Boolean=false) {
         val lease=coldRosterLease() ?: return
         val remote=pendingRemoteLaunch
-        val command=remote ?: listedBackend.attachCommand(session.address,listedTuiSession)
-        val operation=ssh.switchPty(command,cols,rows,tui=remote==null && listedBackend==AgentBackend.TUI,
-            remote=remote!=null)
+        val command=remote?.command ?: listedBackend.attachCommand(session.address,listedTuiSession)
+        val operation=if(remote!=null) ssh.switchJumpPty(command,cols,rows,remote.destination,lease.key,lease.passphrase)
+            else ssh.switchPty(command,cols,rows,tui=listedBackend==AgentBackend.TUI)
         if(operation==null) {
             pendingRemoteLaunch=null
             switchMessage=if(newlyCreated) "The shell was created but did not open. Refresh to find it."
@@ -1891,10 +1931,10 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         coldAttach=true
         switchingNewTerminal=newlyCreated
         switchCandidate=session
-        switchMessage="Opening ${session.remoteMachine?.label ?: session.name}…"
+        switchMessage="Opening ${session.name}…"
         beginSwitch(operation) { result -> when(result) {
             is SshOperationResult.Switched -> acceptSwitch()
-            is SshOperationResult.Failed -> switchFailed(operation,result.message)
+            is SshOperationResult.Failed -> finishAttachFailure(operation,result)
             is SshOperationResult.Listed -> Unit
         } }
     }
@@ -1908,19 +1948,19 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         switchOperation=null
     }
 
-    private fun startTerminalSwitch(session:CoreSession,newlyCreated:Boolean=false,remoteCommand:RemoteCommand?=null) {
+    private fun startTerminalSwitch(session:CoreSession,newlyCreated:Boolean=false,jump:JumpAttach?=null) {
         cancelRemoteProbes()
         releaseRosterRead()
         rosterLoad.cancelCatalog()
-        pendingRemoteLaunch=remoteCommand
+        pendingRemoteLaunch=jump
         if(showSessionPicker) {attachFromColdRoster(session,newlyCreated);return}
         val target=resume ?: return
         switchCandidate=session
         switchingNewTerminal=newlyCreated
-        switchMessage="Opening ${session.remoteMachine?.label ?: session.name}…"
-        val command=remoteCommand ?: target.backend.attachCommand(session.address,target.tuiSession)
-        val operation=ssh.switchPty(command,cols,rows,tui=remoteCommand==null && target.backend==AgentBackend.TUI,
-            remote=remoteCommand!=null)
+        switchMessage="Opening ${session.name}…"
+        val command=jump?.command ?: target.backend.attachCommand(session.address,target.tuiSession)
+        val operation=if(jump!=null) ssh.switchJumpPty(command,cols,rows,jump.destination,target.key,target.passphrase)
+            else ssh.switchPty(command,cols,rows,tui=target.backend==AgentBackend.TUI)
         if(operation==null) {
             pendingRemoteLaunch=null
             switchCandidate=null
@@ -1932,7 +1972,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         }
         beginSwitch(operation) { result -> when(result) {
             is SshOperationResult.Switched -> acceptSwitch()
-            is SshOperationResult.Failed -> switchFailed(operation,result.message)
+            is SshOperationResult.Failed -> finishAttachFailure(operation,result)
             is SshOperationResult.Listed -> Unit
         } }
     }
@@ -2153,6 +2193,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun clearAgentSwitcher() {
+        jumpTrust=null
         interruptedRosterNotice=when(tuiWork) {
             is TuiRosterWork.Rename -> "Connection interrupted during rename. Check the name in Herdr."
             is TuiRosterWork.CreateShell -> "Shell creation was interrupted. Check Herdr before trying again."
@@ -2195,22 +2236,22 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         }
         val remote=pendingRemoteLaunch
         pendingRemoteLaunch=null
-        target.command=remote ?: target.backend.attachCommand(selected.address,target.tuiSession)
+        target.command=remote?.command ?: target.backend.attachCommand(selected.address,target.tuiSession)
         target.address=selected.address
         target.retries=0
         listErrors.reset()
         activeCoreAddress=selected.address
         activeRemoteSession=remote!=null
         displayedPty=ssh.terminalIdentity()
-        val openedName=if(remote!=null) selected.remoteMachine?.label ?: selected.name else selected.name
+        val openedName=selected.name
         if(remote==null) {
             reconnectTarget=reconnectTarget?.copy(mode=ReconnectMode.AgentSession(true,selected.address,target.backend,target.tuiSession))
             authenticatedWatchTerminal=target.takeIf {displayedPty!=null && it.backend==AgentBackend.TUI}
             val endpoint=HostEndpoint.parse(target.config.host,target.config.port.toString())
             if(endpoint!=null) saveRecentSession(target,target.backend.rememberedKey(endpoint,target.config.user,target.tuiSession),selected.address)
         } else {
-            // A dropped connection reattaches with target.command (--remote). Do not remember the
-            // namespaced pane id: the next roster must not run `terminal attach` against it.
+            // A lost jump returns through the first host's roster. Its command belongs
+            // only to the destination and must never run directly on the first host.
             reconnectTarget=reconnectTarget?.copy(mode=ReconnectMode.AgentSession(false,null,target.backend,target.tuiSession))
             authenticatedWatchTerminal=null
         }
@@ -2258,6 +2299,16 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun reattachAfterLoss() {
+        if(activeRemoteSession) {
+            suspendCurrentTerminal()
+            clearResume()
+            retainedTerminal=false
+            terminalVisible=false
+            reconnectOffered=reconnectTarget!=null
+            busy=false
+            status=ConnectionStatus.Idle.copy(message="The SSH jump disconnected. Reconnect to the first host, then reopen the remote pane.")
+            return
+        }
         authenticatedWatchTerminal=null
         watchStartGate.reset()
         suspendCurrentTerminal()
@@ -2355,7 +2406,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             }
             is SshSession.Event.OperationList -> sshOperations.handle(event.id,SshOperationResult.Listed(event))
             is SshSession.Event.OperationSwitched -> sshOperations.handle(event.id,SshOperationResult.Switched(event))
-            is SshSession.Event.OperationFailed -> sshOperations.handle(event.id,SshOperationResult.Failed(event.message,event.tooLarge))
+            is SshSession.Event.OperationFailed -> sshOperations.handle(event.id,SshOperationResult.Failed(event.message,event.tooLarge,event.rejectedJumpPin))
             is SshSession.Event.TerminalEnded -> returnToRosterAfterTerminalEnded(event)
             is SshSession.Event.TransportLost -> {
                 if(sshNavigation==SshNavigation.LucidChat) closeLucidChat()
@@ -2807,6 +2858,20 @@ class MainActivity : ComponentActivity() {
  }
 
  LiveVoiceDialogs(m.liveVoice)
+
+ m.jumpTrust?.let { request ->
+    PocketDialog(
+      onDismissRequest=m::cancelJumpTrust,
+      title={Text("Trust this SSH destination?")},
+      text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        Text(request.offer.endpoint.display,fontSize=20.sp)
+        Text(request.offer.fingerprint,fontSize=16.sp)
+        Text("Verify this fingerprint on the destination before trusting it. Pocket has not sent SSH authentication to this host.",fontSize=16.sp)
+      }},
+      confirmButton={TextButton(onClick={m.acceptJumpTrust(request)}){Text("Trust and connect")}},
+      dismissButton={TextButton(onClick=m::cancelJumpTrust){Text("Cancel")}},
+    )
+ }
 
  m.offeredTrust?.let { offer ->
     val replacing=offer.previousPin!=null
