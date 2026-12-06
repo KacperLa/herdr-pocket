@@ -111,7 +111,8 @@ internal object TuiAgents {
         val session=machine.session.also { require(parseSession(it)==it) }
         val destination=attachCommand(pane,session)
         check(destination.stdin==null)
-        val args=listOf("-tt","-a","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
+        val args=listOf("-tt","-e","none","-a","-x","-o","ClearAllForwardings=yes",
+            "-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
             "-o","ConnectTimeout=10","-o","ConnectionAttempts=1","--",machine.target,destination.command)
         val relay="exec ssh " + args.joinToString(" ",transform=ShellCommand::quote)
         return RemoteCommand("/bin/sh -c " + ShellCommand.quote(relay))

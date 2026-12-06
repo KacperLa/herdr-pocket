@@ -2209,8 +2209,8 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             val endpoint=HostEndpoint.parse(target.config.host,target.config.port.toString())
             if(endpoint!=null) saveRecentSession(target,target.backend.rememberedKey(endpoint,target.config.user,target.tuiSession),selected.address)
         } else {
-            // A dropped connection reuses the nested pane attach command. Do not remember the
-            // namespaced pane id: the next roster must not run `terminal attach` against it.
+            // A dropped connection returns to the first host roster. The next
+            // pane attach must go through the same readiness checks.
             reconnectTarget=reconnectTarget?.copy(mode=ReconnectMode.AgentSession(false,null,target.backend,target.tuiSession))
             authenticatedWatchTerminal=null
         }
@@ -2258,6 +2258,17 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun reattachAfterLoss() {
+        if(activeRemoteSession) {
+            suspendCurrentTerminal()
+            clearResume()
+            retainedTerminal=false
+            clearRetainedOutput()
+            terminalVisible=false
+            reconnectOffered=reconnectTarget!=null
+            busy=false
+            status=ConnectionStatus.Idle.copy(message="SSH disconnected. Reconnect to the first host, then reopen the remote pane.")
+            return
+        }
         authenticatedWatchTerminal=null
         watchStartGate.reset()
         suspendCurrentTerminal()

@@ -145,7 +145,8 @@ class RemoteMachinesTest {
                 return output
             }
             assertEquals(listOf("--session","agents","terminal","attach","term_selected"),run(cmd))
-            assertEquals(listOf("-tt","-a","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
+            assertEquals(listOf("-tt","-e","none","-a","-x","-o","ClearAllForwardings=yes",
+            "-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
                 "-o","ConnectTimeout=10","-o","ConnectionAttempts=1","--",target), argsFile.readLines())
             assertEquals(listOf("--session","default","terminal","attach","term_other"),
                 run(TuiAgents.remotePaneAttachCommand(online,"remote:$build:term_other")))
