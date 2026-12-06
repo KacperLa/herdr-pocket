@@ -3,6 +3,7 @@ import base64
 import hashlib
 from pathlib import Path
 import select
+import shlex
 import socket
 import threading
 import time
@@ -88,7 +89,11 @@ def serve_channel(channel, server):
             assert command == b"local-fixture", command
             channel.sendall(b"local ready")
         else:
-            assert b"'terminal' 'attach' 'term_selected'" in command, command
+            shell, option, program = shlex.split(command.decode())
+            assert (shell, option) == ("/bin/sh", "-c"), command
+            assert shlex.split(program.splitlines()[-1])[-5:] == [
+                "--session", "default", "terminal", "attach", "term_selected"
+            ], command
             channel.sendall(b"\x1b[?2026h\x1b[2Jdestination ready\x1b[?2026l")
         while not channel.closed:
             try:
@@ -104,7 +109,11 @@ def accept_transport(client, key, relay):
     try:
         transport.add_server_key(key)
         server = Server(relay)
-        transport.start_server(server=server)
+        try:
+            transport.start_server(server=server)
+        except paramiko.SSHException:
+            # The client aborts key exchange for the unknown and mismatched destination pins.
+            return
         while transport.is_active():
             channel = transport.accept(1)
             if channel is not None:

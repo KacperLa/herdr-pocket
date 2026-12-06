@@ -15,7 +15,7 @@ done
 PID=$!
 for ((i=0;i<100;i++)); do [[ -s jump-info ]] && break; sleep 0.1; done
 [[ -s jump-info ]]
-HERDR_JUMP_FIXTURE="$WORK" "${HERDR_GRADLE:-gradle}" -p "$ROOT" :app:testDebugUnitTest \
+HERDR_JUMP_FIXTURE="$WORK" "${HERDR_GRADLE:-gradle}" -p "$ROOT" :app:testDebugUnitTest --rerun-tasks \
     --tests dev.kaspy.herdr.SshJumpIntegrationTest
 wait "$PID"
 PID=""
