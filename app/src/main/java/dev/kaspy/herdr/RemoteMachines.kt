@@ -176,8 +176,8 @@ internal fun remoteOpen(session: CoreSession): RemoteOpen? {
     if (machine.connection != RemoteConnection.ONLINE) {
         return RemoteOpen.Unavailable(RemoteMachines.unavailableMessage(machine))
     }
-    return runCatching { RemoteOpen.Launch(TuiAgents.remoteLaunchCommand(machine)) }
-        .getOrElse { RemoteOpen.Unavailable(RemoteMachines.unavailableMessage(machine)) }
+    return runCatching { RemoteOpen.Launch(TuiAgents.remotePaneAttachCommand(machine,session.address)) }
+        .getOrElse { RemoteOpen.Unavailable("Could not open this pane using the saved SSH target or session. Refresh and try again.") }
 }
 
 /**

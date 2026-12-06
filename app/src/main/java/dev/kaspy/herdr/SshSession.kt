@@ -815,10 +815,11 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                 } else {
                     val remoteFailure = when {
                         operation.authentication ->
-                            "That machine asked for SSH authentication. Sign in from the Herdr terminal, then refresh."
+                            "The first host could not verify or sign in to that machine. Check its SSH access, then retry."
                         operation.remote && channel.isConnected && !operation.overflow && !operation.frameReady ->
-                            "The remote Herdr session did not appear in time."
-                        operation.remote -> "Could not open the remote Herdr session."
+                            "The remote Herdr pane did not appear in time."
+                        operation.remote -> TuiAgents.attachFailure(operation.stderr.toByteArray())
+                            ?: "Could not open the remote Herdr pane."
                         else -> null
                     }
                     val tuiFailure=if(operation.tui && remoteFailure==null) synchronized(attempt.outputOrder) {
@@ -1168,7 +1169,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
         // A stalled or incompatible TUI that never renders is not safe to
         // promote. This is only a failure deadline, not a fixed switch delay.
         const val TUI_ATTACH_READY_TIMEOUT_MS = 12_000L
-        // Nested SSH plus the remote Herdr process can outlast a direct attach.
+        // Nested SSH plus the remote pane attach can outlast a direct attach.
         const val REMOTE_TUI_READY_TIMEOUT_MS = 20_000L
         const val NON_PTY_DEADLINE_SECONDS = 30L
         const val NON_PTY_STDOUT_LIMIT = 1024 * 1024

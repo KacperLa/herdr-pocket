@@ -97,18 +97,24 @@ internal object TuiAgents {
     }
 
     /**
-     * Opens the saved machine's Herdr session. Herdr rejects `terminal attach`
-     * through `--machine`; `--remote` is the supported way to show that machine.
+     * Uses the first host's SSH client and trust store. The second host runs
+     * the normal one-pane attach, not the remote full-screen Herdr client.
+     * Request a destination PTY so Herdr receives terminal input and resizing.
      */
-    fun remoteLaunchCommand(machine:RemoteMachine):RemoteCommand {
+    fun remotePaneAttachCommand(machine:RemoteMachine,address:String):RemoteCommand {
         require(machine.connection==RemoteConnection.ONLINE)
-        require(Regex("[0-9a-f]{32}").matches(machine.id))
+        require(remoteSessionMachineId(address)==machine.id)
         require(RemoteMachines.safeTarget(machine.target))
-        val session=machine.session.takeUnless {it=="default"}?.also { require(parseSession(it)==it) }
-        return resolve(buildList {
-            if(session!=null) { add("--session"); add(session) }
-            add("--remote"); add(machine.target)
-        },null,viaStdin=false)
+        // Restrict the argument before it can reach OpenSSH config expansions.
+        require(Regex("(?:ssh://)?[A-Za-z0-9.@_:+\\[\\]-]+").matches(machine.target))
+        val pane=address.removePrefix("remote:${machine.id}:")
+        val session=machine.session.also { require(parseSession(it)==it) }
+        val destination=attachCommand(pane,session)
+        check(destination.stdin==null)
+        val args=listOf("-tt","-a","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
+            "-o","ConnectTimeout=10","-o","ConnectionAttempts=1","--",machine.target,destination.command)
+        val relay="exec ssh " + args.joinToString(" ",transform=ShellCommand::quote)
+        return RemoteCommand("/bin/sh -c " + ShellCommand.quote(relay))
     }
 
     fun machines(catalog:String):List<RemoteMachine> = RemoteMachines.parseCatalog(catalog).orEmpty()

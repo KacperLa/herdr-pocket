@@ -1891,7 +1891,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         coldAttach=true
         switchingNewTerminal=newlyCreated
         switchCandidate=session
-        switchMessage="Opening ${session.remoteMachine?.label ?: session.name}…"
+        switchMessage="Opening ${session.name}…"
         beginSwitch(operation) { result -> when(result) {
             is SshOperationResult.Switched -> acceptSwitch()
             is SshOperationResult.Failed -> switchFailed(operation,result.message)
@@ -1917,7 +1917,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         val target=resume ?: return
         switchCandidate=session
         switchingNewTerminal=newlyCreated
-        switchMessage="Opening ${session.remoteMachine?.label ?: session.name}…"
+        switchMessage="Opening ${session.name}…"
         val command=remoteCommand ?: target.backend.attachCommand(session.address,target.tuiSession)
         val operation=ssh.switchPty(command,cols,rows,tui=remoteCommand==null && target.backend==AgentBackend.TUI,
             remote=remoteCommand!=null)
@@ -2202,14 +2202,14 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         activeCoreAddress=selected.address
         activeRemoteSession=remote!=null
         displayedPty=ssh.terminalIdentity()
-        val openedName=if(remote!=null) selected.remoteMachine?.label ?: selected.name else selected.name
+        val openedName=selected.name
         if(remote==null) {
             reconnectTarget=reconnectTarget?.copy(mode=ReconnectMode.AgentSession(true,selected.address,target.backend,target.tuiSession))
             authenticatedWatchTerminal=target.takeIf {displayedPty!=null && it.backend==AgentBackend.TUI}
             val endpoint=HostEndpoint.parse(target.config.host,target.config.port.toString())
             if(endpoint!=null) saveRecentSession(target,target.backend.rememberedKey(endpoint,target.config.user,target.tuiSession),selected.address)
         } else {
-            // A dropped connection reattaches with target.command (--remote). Do not remember the
+            // A dropped connection reuses the nested pane attach command. Do not remember the
             // namespaced pane id: the next roster must not run `terminal attach` against it.
             reconnectTarget=reconnectTarget?.copy(mode=ReconnectMode.AgentSession(false,null,target.backend,target.tuiSession))
             authenticatedWatchTerminal=null

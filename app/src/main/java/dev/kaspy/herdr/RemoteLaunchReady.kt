@@ -1,8 +1,8 @@
 package dev.kaspy.herdr
 
 /**
- * A remote launch is `herdr --remote <target>`. That nests an SSH session before
- * the remote TUI paints, so the current PTY stays up until the same first frame
+ * Remote pane attach nests an SSH session before the destination pane paints,
+ * so the current PTY stays up until the same first frame
  * as a direct attach arrives, or until the nested SSH asks the user to sign in.
  *
  * Pane text is not an authentication prompt. Once the sync block opens, later
