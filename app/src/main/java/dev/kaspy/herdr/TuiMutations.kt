@@ -162,3 +162,11 @@ internal object TuiMutations {
         HerdrEnvelope.result(HerdrEnvelope.parse(json),type)
     }.getOrNull()
 }
+
+/** A new local shell can reuse a pane, tab, or workspace id that also exists on a saved machine. */
+internal fun conflictsWithLocalShell(row:CoreSession,fresh:TuiLocation,newWorkspace:Boolean):Boolean {
+    if(row.remoteMachine!=null) return false
+    val place=row.tuiLocation
+    return row.address==fresh.terminalId || place?.paneId==fresh.paneId ||
+        (newWorkspace && place?.workspaceId==fresh.workspaceId) || place?.tabId==fresh.tabId
+}

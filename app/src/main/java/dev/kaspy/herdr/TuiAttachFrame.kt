@@ -22,6 +22,9 @@ internal class TuiAttachFrame {
     private var cleared = false
     private var ready = false
 
+    /** True after the sync block opens and until that block ends or the repaint completes. */
+    internal val insideFrame: Boolean get() = inFrame
+
     fun observe(bytes: ByteArray, offset: Int = 0, count: Int = bytes.size-offset): Boolean {
         if (ready) return true
         for (i in offset until offset + count) {

@@ -47,7 +47,7 @@ internal class LucidDiscoveryQueue(private val scope:CoroutineScope,private val 
 }
 
 internal fun CoreSession.offersLucidCard(discovery:LucidDiscovery.Complete,herdrSession:String?):Boolean =
-    state=="live" && tuiLocation?.paneId?.let {discovery.advertises(it,herdrSession)}==true
+    remoteMachine==null && state=="live" && tuiLocation?.paneId?.let {discovery.advertises(it,herdrSession)}==true
 
 internal fun CoreSession.isRosterAgent(discovery:LucidDiscovery.Complete,herdrSession:String?):Boolean =
     isAgent || offersLucidCard(discovery,herdrSession)

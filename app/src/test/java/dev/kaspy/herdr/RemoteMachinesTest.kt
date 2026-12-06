@@ -121,6 +121,69 @@ class RemoteMachinesTest {
         assertTrue(launch is RemoteOpen.Launch)
     }
 
+    @Test fun oversizedRemoteSnapshotLeavesTheLocalRosterAndMarksThatMachineUnchecked() {
+        val small = "11111111111111111111111111111111"
+        val large = "22222222222222222222222222222222"
+        val root = Files.createTempDirectory("herdr machines ").toFile()
+        try {
+            val app = root.resolve(".local/bin/herdr")
+            checkNotNull(app.parentFile).mkdirs()
+            app.writeText("""
+                #!/bin/sh
+                printf '%s\n' "${'$'}*" >> "${'$'}HOME/calls"
+                pad() { dd if=/dev/zero bs=1000 count="${'$'}1" 2>/dev/null | tr '\0' 'x'; }
+                if [ "${'$'}1" = --machine ]; then
+                    if [ "${'$'}2" = $small ]; then
+                        printf '%s\n' '{"result":{"type":"session_snapshot","snapshot":{"agents":[{"terminal_id":"term_small","name":"Near","agent":"codex"}]}}}'
+                        exit 0
+                    fi
+                    if [ "${'$'}2" = $large ]; then
+                        printf '%s' '{"result":{"type":"session_snapshot","snapshot":{"agents":[{"terminal_id":"term_far","name":"Far","agent":"codex","title":"'
+                        pad 650
+                        printf '%s\n' '"}]}}}'
+                        exit 0
+                    fi
+                    printf '%s\n' 'Permission denied (publickey).' >&2
+                    exit 1
+                fi
+                case "${'$'}1 ${'$'}2" in
+                    'api snapshot')
+                        printf '%s' '{"result":{"type":"session_snapshot","snapshot":{"agents":[{"terminal_id":"term_local","name":"Local","agent":"codex","title":"'
+                        pad 450
+                        printf '%s\n' '"}]}}}' ;;
+                    'machine list')
+                        printf '%s\n' '[{"id":"$small","label":"Near","target":"dev@near","session":"default","enabled":true,"selected":false},{"id":"$large","label":"Far","target":"dev@far","session":"default","enabled":true,"selected":false},{"id":"$auth","label":"Laptop","target":"dev@laptop","session":"default","enabled":true,"selected":false}]' ;;
+                    *) exit 2 ;;
+                esac
+            """.trimIndent() + "\n")
+            assertTrue(app.setExecutable(true))
+            val out = root.resolve("stdout")
+            val err = root.resolve("stderr")
+            val process = ProcessBuilder("/bin/sh", "-c", TuiAgents.listCommand())
+            process.environment()["PATH"] = "/usr/bin:/bin"
+            process.environment()["HOME"] = root.path
+            process.redirectOutput(out)
+            process.redirectError(err)
+            val started = process.start()
+            try {
+                val finished = started.waitFor(8, TimeUnit.SECONDS)
+                assertTrue(err.readText().ifEmpty { out.readText().take(180) }, finished)
+                assertEquals(err.readText(), 0, started.exitValue())
+                val data = out.readText()
+                assertFalse(data.contains("term_far"))
+                val sessions = TuiAgents.parse(data)
+                assertEquals(listOf("term_local", "remote:$small:term_small"), sessions.map { it.address })
+                assertEquals("Local", sessions[0].name)
+                assertEquals(listOf(RemoteConnection.ONLINE, RemoteConnection.UNCHECKED, RemoteConnection.AUTH),
+                    TuiAgents.machines(data).map { it.connection })
+            } finally {
+                started.destroyForcibly()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun listCommandProbesEnabledMachinesAndKeepsOlderHerdrOnTheRawSnapshot() {
         val root = Files.createTempDirectory("herdr machines ").toFile()
         try {

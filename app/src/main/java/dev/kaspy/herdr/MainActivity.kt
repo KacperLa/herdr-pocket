@@ -2435,7 +2435,8 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         val lease=coldRosterLease() ?: return
         val remote=pendingRemoteLaunch
         val command=remote ?: listedBackend.attachCommand(session.address,listedTuiSession)
-        val operation=ssh.switchPty(command,cols,rows,tui=remote==null && listedBackend==AgentBackend.TUI)
+        val operation=ssh.switchPty(command,cols,rows,tui=remote==null && listedBackend==AgentBackend.TUI,
+            remote=remote!=null)
         if(operation==null) {
             pendingRemoteLaunch=null
             switchMessage=if(newlyCreated) "The shell was created but did not open. Refresh to find it."
@@ -2472,7 +2473,8 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         switchingNewTerminal=newlyCreated
         switchMessage="Opening ${session.remoteMachine?.label ?: session.name}…"
         val command=remoteCommand ?: target.backend.attachCommand(session.address,target.tuiSession)
-        val operation=ssh.switchPty(command,cols,rows,tui=remoteCommand==null && target.backend==AgentBackend.TUI)
+        val operation=ssh.switchPty(command,cols,rows,tui=remoteCommand==null && target.backend==AgentBackend.TUI,
+            remote=remoteCommand!=null)
         if(operation==null) {
             pendingRemoteLaunch=null
             switchCandidate=null
@@ -2634,11 +2636,8 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             is TuiRosterWork.CreateShell -> {
                 val fresh=if(ok) TuiMutations.newShellPane(text,work.workspace?.id) else null
                 if(fresh!=null && fresh.terminalId!=activeCoreAddress &&
-                    (work.workspace!=null || createWorkspaceChoices.none {it.id==fresh.workspaceId}) && switchSessions.none {
-                    it.address==fresh.terminalId || it.tuiLocation?.paneId==fresh.paneId ||
-                        (work.workspace==null && it.tuiLocation?.workspaceId==fresh.workspaceId) ||
-                        it.tuiLocation?.tabId==fresh.tabId
-                }) {
+                    (work.workspace!=null || createWorkspaceChoices.none {it.id==fresh.workspaceId}) &&
+                    switchSessions.none {conflictsWithLocalShell(it,fresh,work.workspace==null)}) {
                     beginTuiWork(TuiRosterWork.VerifyNewPane(fresh),
                         TuiMutations.inspectPane(fresh,session),"Checking the new shell…",
                         "The shell was created but did not open. Refresh to find it.")

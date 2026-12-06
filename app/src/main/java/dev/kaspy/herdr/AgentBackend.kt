@@ -79,7 +79,15 @@ internal object TuiAgents {
         // The machine catalog is client-global. --machine cannot be combined with --session.
         val machineList=ShellCommand.call(cli,listOf("machine","list","--json"))
         val roster="""
-            if pocket_snapshot=${'$'}($snapshot 2>/dev/null) && [ -n "${'$'}pocket_snapshot" ]; then
+            umask 077
+            # The Herdr binary is already resolved. Utilities stay on the
+            # standard paths even when the account's PATH cannot see them.
+            PATH="/usr/bin:/bin${'$'}{PATH:+:${'$'}PATH}"
+            pocket_base="${'$'}{HOME:-/tmp}"
+            pocket_local="${'$'}pocket_base/.herdr-pocket-local.${'$'}${'$'}"
+            pocket_list="${'$'}pocket_base/.herdr-pocket-machines.${'$'}${'$'}"
+            trap 'rm -f "${'$'}pocket_local" "${'$'}pocket_list"; [ -n "${'$'}{pocket_dir:-}" ] && rm -rf "${'$'}pocket_dir"' EXIT
+            if $snapshot > "${'$'}pocket_local" 2>/dev/null && [ -s "${'$'}pocket_local" ]; then
                 ${remoteRoster(machineList)}
             fi
             pocket_agents=${'$'}($agents) || exit ${'$'}?
@@ -408,17 +416,27 @@ internal object TuiAgents {
     }
 
     private fun remoteRoster(machineList:String):String = """
-        pocket_machines=${'$'}(${machineList} 2>/dev/null) || pocket_machines=
-        pocket_compact=${'$'}(printf '%s' "${'$'}pocket_machines" | tr -d '[:space:]')
+        # Keep every snapshot in a file. Dash refuses later execs once a shell
+        # variable holds a few hundred kilobytes, which would drop the roster.
+        ${machineList} > "${'$'}pocket_list" 2>/dev/null || :
+        pocket_compact=${'$'}(tr -d '[:space:]' < "${'$'}pocket_list" 2>/dev/null || true)
         case "${'$'}pocket_compact" in
             \[?*\]) ;;
-            *) printf '%s\n' "${'$'}pocket_snapshot"; exit 0 ;;
+            *) cat "${'$'}pocket_local"; exit 0 ;;
         esac
-        pocket_dir=${'$'}(mktemp -d) || { printf '%s\n' "${'$'}pocket_snapshot"; exit 0; }
-        trap 'rm -rf "${'$'}pocket_dir"' EXIT
-        printf '%s' "${'$'}pocket_snapshot" > "${'$'}pocket_dir/local"
-        printf '%s' "${'$'}pocket_machines" > "${'$'}pocket_dir/machines"
-        pocket_ids=${'$'}(printf '%s' "${'$'}pocket_machines" | awk '
+        pocket_dir=${'$'}(mktemp -d 2>/dev/null) || pocket_dir=
+        if [ -z "${'$'}pocket_dir" ]; then
+            pocket_dir="${'$'}pocket_base/.herdr-pocket.${'$'}${'$'}"
+            mkdir "${'$'}pocket_dir" 2>/dev/null || pocket_dir=
+        fi
+        if [ -z "${'$'}pocket_dir" ]; then
+            cat "${'$'}pocket_local"; exit 0
+        fi
+        mv "${'$'}pocket_local" "${'$'}pocket_dir/local" && mv "${'$'}pocket_list" "${'$'}pocket_dir/machines" || {
+            cat "${'$'}pocket_dir/local" 2>/dev/null || cat "${'$'}pocket_local" 2>/dev/null
+            exit 0
+        }
+        pocket_ids=${'$'}(awk '
         BEGIN { RS = "\034" }
         {
             s = ${'$'}0
@@ -468,7 +486,7 @@ internal object TuiAgents {
                 }
                 if (key == "enabled") token = token c
             }
-        }')
+        }' "${'$'}pocket_dir/machines")
         pocket_auth() {
             pocket_msg=${'$'}(tr '[:upper:]' '[:lower:]' < "${'$'}1" 2>/dev/null || true)
             case "${'$'}pocket_msg" in
@@ -526,19 +544,45 @@ internal object TuiAgents {
             ) &
         done
         wait
-        printf '%s\n' POCKET1
-        pocket_emit "${'$'}pocket_dir/local"
-        pocket_emit "${'$'}pocket_dir/machines"
-        printf '%s\n' "${'$'}pocket_n"
-        pocket_sent=0
+        # Stay under the 1 MiB non-PTY cap. A snapshot that does not fit is omitted,
+        # so that machine is unchecked and the local roster still parses.
+        pocket_cap=1046528
+        pocket_used=${'$'}(( $(wc -c < "${'$'}pocket_dir/local" | tr -d '[:space:]') + $(wc -c < "${'$'}pocket_dir/machines" | tr -d '[:space:]') + 512 ))
+        if [ "${'$'}pocket_used" -gt "${'$'}pocket_cap" ]; then
+            cat "${'$'}pocket_dir/local"
+            exit 0
+        fi
+        pocket_keep=
+        pocket_kept=0
+        pocket_seen=0
         for pocket_id in ${'$'}pocket_ids; do
-            if [ "${'$'}pocket_sent" -ge 8 ]; then break; fi
-            pocket_sent=${'$'}((pocket_sent + 1))
+            if [ "${'$'}pocket_seen" -ge 8 ]; then break; fi
+            pocket_seen=${'$'}((pocket_seen + 1))
             pocket_status=${'$'}(cat "${'$'}pocket_dir/${'$'}pocket_id.status" 2>/dev/null || printf '%s' error)
             case "${'$'}pocket_status" in
                 ok|auth|error) ;;
                 *) pocket_status=error ;;
             esac
+            if [ "${'$'}pocket_status" = ok ]; then
+                pocket_size=${'$'}(wc -c < "${'$'}pocket_dir/${'$'}pocket_id.out" | tr -d '[:space:]')
+            else
+                pocket_size=0
+            fi
+            pocket_need=${'$'}((pocket_size + 96))
+            if [ "${'$'}((pocket_used + pocket_need))" -gt "${'$'}pocket_cap" ]; then
+                continue
+            fi
+            pocket_used=${'$'}((pocket_used + pocket_need))
+            printf '%s\n' "${'$'}pocket_status" > "${'$'}pocket_dir/${'$'}pocket_id.keep"
+            pocket_keep="${'$'}pocket_keep ${'$'}pocket_id"
+            pocket_kept=${'$'}((pocket_kept + 1))
+        done
+        printf '%s\n' POCKET1
+        pocket_emit "${'$'}pocket_dir/local"
+        pocket_emit "${'$'}pocket_dir/machines"
+        printf '%s\n' "${'$'}pocket_kept"
+        for pocket_id in ${'$'}pocket_keep; do
+            pocket_status=${'$'}(cat "${'$'}pocket_dir/${'$'}pocket_id.keep")
             printf '%s\n' "${'$'}pocket_id"
             printf '%s\n' "${'$'}pocket_status"
             if [ "${'$'}pocket_status" = ok ]; then
