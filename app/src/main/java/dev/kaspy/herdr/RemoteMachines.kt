@@ -37,16 +37,12 @@ data class RemoteMachine(
     val snapshotAtMs: Long? = null,
 )
 
-internal data class RemoteProbe(val id: String, val status: String, val snapshot: String?)
+internal enum class RemoteProbeStatus { OK, AUTH, ERROR, OMIT }
 
-internal data class RemoteRoster(
-    val local: String,
-    val machines: List<RemoteMachine>,
-    val probes: List<RemoteProbe>,
-)
+internal data class RemoteProbe(val id: String, val status: RemoteProbeStatus, val snapshot: String?)
 
 internal sealed interface RemoteOpen {
-    data class Launch(val command: String) : RemoteOpen
+    data class Launch(val command: RemoteCommand) : RemoteOpen
     data class Unavailable(val message: String) : RemoteOpen
 }
 
@@ -61,78 +57,26 @@ internal data class ProjectedRemotes(
 internal object RemoteMachines {
     /** How many saved machines one SSH command probes at once. The catalog itself is not capped. */
     const val PROBE_BATCH = 4
-    private const val MAX_PROBES = 64
+    const val PROBE_TIMEOUT_MS = 12_000L
     private val profileId = Regex("[0-9a-f]{32}")
 
-    fun unwrap(text: String): RemoteRoster? {
-        if (!text.startsWith("POCKET1\n")) return null
-        val bytes = text.toByteArray(Charsets.UTF_8)
-        var index = 0
-        fun line(): String {
-            val start = index
-            while (index < bytes.size && bytes[index] != '\n'.code.toByte()) index++
-            val value = bytes.copyOfRange(start, index).toString(Charsets.UTF_8)
-            require(index < bytes.size) { "truncated remote roster" }
-            index++
-            return value
+    /** One saved machine probe result, classified from the CLI exit status and output. */
+    fun classify(id: String, exit: Int?, stdout: ByteArray, stderr: ByteArray, tooLarge: Boolean = false): RemoteProbe =
+        when {
+            tooLarge -> RemoteProbe(id, RemoteProbeStatus.OMIT, null)
+            exit == 0 && stdout.isNotEmpty() -> RemoteProbe(id, RemoteProbeStatus.OK, stdout.toString(Charsets.UTF_8))
+            authFailure(stderr.toString(Charsets.UTF_8)) -> RemoteProbe(id, RemoteProbeStatus.AUTH, null)
+            else -> RemoteProbe(id, RemoteProbeStatus.ERROR, null)
         }
-        fun blob(): String {
-            val count = line().toInt()
-            require(count in 0..bytes.size - index) { "truncated remote roster" }
-            val value = bytes.copyOfRange(index, index + count).toString(Charsets.UTF_8)
-            index += count
-            require(index < bytes.size && bytes[index] == '\n'.code.toByte()) { "truncated remote roster" }
-            index++
-            return value
-        }
-        require(line() == "POCKET1")
-        val local = blob()
-        val listed = blob()
-        val count = line().toInt()
-        val probes = readProbes(count, ::line, ::blob)
-        return RemoteRoster(local, machinesFrom(listed, probes), probes)
-    }
 
-    /** Probe results for one batch. This frame has no local snapshot. */
-    fun unwrapProbes(text: String): List<RemoteProbe>? {
-        if (!text.startsWith("POCKET2\n")) return null
-        val bytes = text.toByteArray(Charsets.UTF_8)
-        var index = 0
-        fun line(): String {
-            val start = index
-            while (index < bytes.size && bytes[index] != '\n'.code.toByte()) index++
-            val value = bytes.copyOfRange(start, index).toString(Charsets.UTF_8)
-            require(index < bytes.size) { "truncated remote probe" }
-            index++
-            return value
-        }
-        fun blob(): String {
-            val count = line().toInt()
-            require(count in 0..bytes.size - index) { "truncated remote probe" }
-            val value = bytes.copyOfRange(index, index + count).toString(Charsets.UTF_8)
-            index += count
-            require(index < bytes.size && bytes[index] == '\n'.code.toByte()) { "truncated remote probe" }
-            index++
-            return value
-        }
-        require(line() == "POCKET2")
-        return readProbes(line().toInt(), ::line, ::blob)
+    /** Mirrors the Herdr nested-SSH authentication wording. */
+    private fun authFailure(text: String): Boolean {
+        val msg = text.lowercase()
+        if ("permission denied" in msg &&
+            ("publickey" in msg || "keyboard-interactive" in msg || "password" in msg)) return true
+        if ("signing failed" in msg && ("sign_and_send_pubkey" in msg || "agent" in msg)) return true
+        return false
     }
-
-    private fun readProbes(count: Int, line: () -> String, blob: () -> String): List<RemoteProbe> {
-        require(count in 0..MAX_PROBES) { "too many remote probes" }
-        return (0 until count).map {
-            val id = line()
-            require(profileId.matches(id)) { "invalid remote machine id" }
-            val status = line()
-            require(status == "ok" || status == "auth" || status == "error" || status == "omit") { "invalid remote probe" }
-            val snapshot = blob()
-            RemoteProbe(id, status, snapshot.takeIf { status == "ok" })
-        }
-    }
-
-    fun localSnapshot(text: String): String =
-        if (text.startsWith("POCKET1\n")) runCatching { unwrap(text)?.local ?: text }.getOrDefault(text) else text
 
     /** Host portion of an SSH target, using Herdr's default machine-name rules. */
     fun hostLabel(target: String): String {
@@ -150,7 +94,7 @@ internal object RemoteMachines {
 
     fun safeTarget(target: String): Boolean =
         target.isNotEmpty() && target.length <= 1024 && !target.startsWith('-') &&
-            target.none(Char::isISOControl)
+            target.none(Char::isISOControl) && '\'' !in target && '\\' !in target
 
     fun unavailableMessage(machine: RemoteMachine): String = when (machine.connection) {
         RemoteConnection.AUTH ->
@@ -164,35 +108,32 @@ internal object RemoteMachines {
         RemoteConnection.ONLINE -> "${machine.label} could not be opened."
     }
 
-    private fun machinesFrom(json: String, probes: List<RemoteProbe>): List<RemoteMachine> {
-        val array = runCatching { JSONArray(json) }.getOrNull() ?: return emptyList()
+    /** Parses `herdr machine list --json`; null when the text is not a JSON array (older Herdr). */
+    fun parseCatalog(text: String): List<RemoteMachine>? {
+        val array = runCatching { JSONArray(text.trim()) }.getOrNull() ?: return null
+        return machinesFrom(array)
+    }
+
+    private fun machinesFrom(array: JSONArray): List<RemoteMachine> {
         val seen = HashSet<String>()
         val machines = ArrayList<RemoteMachine>()
         for (i in 0 until array.length()) {
             val row = array.optJSONObject(i) ?: continue
-            val machine = machine(row, probes) ?: continue
+            val machine = machine(row) ?: continue
             if (!seen.add(machine.id)) continue
             machines += machine.copy(catalogIndex = machines.size)
         }
         return machines
     }
 
-    private fun machine(row: JSONObject, probes: List<RemoteProbe>): RemoteMachine? {
+    private fun machine(row: JSONObject): RemoteMachine? {
         val id = (row.opt("id") as? String)?.takeIf(profileId::matches) ?: return null
         val target = (row.opt("target") as? String)?.takeIf(::safeTarget) ?: return null
         val label = text(row.opt("label"), 128) ?: hostLabel(target).ifBlank { id }
         val session = text(row.opt("session"), 64) ?: "default"
         val enabled = if (row.has("enabled")) row.optBoolean("enabled") else true
         val selected = row.optBoolean("selected", false)
-        val probe = probes.firstOrNull { it.id == id }
-        val connection = when {
-            !enabled -> RemoteConnection.DISABLED
-            probe == null -> RemoteConnection.UNCHECKED
-            probe.status == "ok" -> RemoteConnection.ONLINE
-            probe.status == "auth" -> RemoteConnection.AUTH
-            probe.status == "omit" -> RemoteConnection.UNCHECKED
-            else -> RemoteConnection.ATTENTION
-        }
+        val connection = if (!enabled) RemoteConnection.DISABLED else RemoteConnection.UNCHECKED
         return RemoteMachine(id, label, target, hostLabel(target), session, enabled, selected, connection, 0)
     }
 
@@ -312,7 +253,7 @@ private fun applyProbe(
     remembered: MutableMap<String, RememberedSnapshot>,
     sessions: MutableList<CoreSession>,
 ): RemoteMachine = when (probe.status) {
-    "ok" -> {
+    RemoteProbeStatus.OK -> {
         val snapshot = probe.snapshot
         val parsed = snapshot?.let(parse)
         if (snapshot != null && parsed != null) {
@@ -322,8 +263,8 @@ private fun applyProbe(
             shown
         } else showRemembered(machine, RemoteConnection.ATTENTION, prior, parse, sessions)
     }
-    "auth" -> showRemembered(machine, RemoteConnection.AUTH, prior, parse, sessions)
-    "omit" -> showRemembered(machine, RemoteConnection.UNCHECKED, prior, parse, sessions)
+    RemoteProbeStatus.AUTH -> showRemembered(machine, RemoteConnection.AUTH, prior, parse, sessions)
+    RemoteProbeStatus.OMIT -> showRemembered(machine, RemoteConnection.UNCHECKED, prior, parse, sessions)
     else -> showRemembered(machine, RemoteConnection.ATTENTION, prior, parse, sessions)
 }
 
@@ -357,7 +298,6 @@ private fun sessionsFrom(snapshot: String, machine: RemoteMachine, parse: (Strin
 /** Catalog order, with visible machines moved ahead of the ones still waiting. */
 internal class RemoteProbeQueue {
     private val waiting = ArrayList<String>()
-    private val retryAlone = HashSet<String>()
     private var transport: Any? = null
     var inflight: List<String> = emptyList()
         private set
@@ -376,7 +316,6 @@ internal class RemoteProbeQueue {
     fun reset(enabledIds: List<String>, priority: List<String> = emptyList()) {
         inflight = emptyList()
         waiting.clear()
-        retryAlone.clear()
         waiting += probeQueue(enabledIds, priority)
     }
 
@@ -387,31 +326,25 @@ internal class RemoteProbeQueue {
         waiting += reordered
     }
 
-    fun takeBatch(limit: Int = RemoteMachines.PROBE_BATCH): List<String> {
-        if (inflight.isNotEmpty() || waiting.isEmpty()) return emptyList()
-        val batch = if (waiting.first() in retryAlone) waiting.take(1)
-            else waiting.take(limit).takeWhile { it !in retryAlone }
-        repeat(batch.size) { waiting.removeAt(0) }
-        inflight = batch
-        return batch
-    }
-
     fun requeueInflight() {
         if (inflight.isEmpty()) return
         waiting.addAll(0, inflight)
         inflight = emptyList()
     }
 
-    fun finishInflight(omitted: List<String> = emptyList()) {
-        val finished = inflight
-        inflight = emptyList()
-        retryAlone.removeAll(finished.toSet())
-        // A batch may fill even though each snapshot fits on its own. Retry
-        // only batch omissions; an oversized singleton must not loop.
-        if (finished.size > 1) {
-            val retry = finished.filter { it in omitted }
-            retryAlone.addAll(retry)
-            waiting.addAll(retry)
-        }
+    fun takeBatch(limit: Int = RemoteMachines.PROBE_BATCH): List<String> {
+        val room = limit - inflight.size
+        if (room <= 0 || waiting.isEmpty()) return emptyList()
+        val batch = waiting.take(room)
+        repeat(batch.size) { waiting.removeAt(0) }
+        inflight = inflight + batch
+        return batch
+    }
+
+    fun finish(id: String) { inflight = inflight.filterNot { it == id } }
+
+    fun requeue(id: String) {
+        inflight = inflight.filterNot { it == id }
+        if (id !in waiting) waiting.add(0, id)
     }
 }

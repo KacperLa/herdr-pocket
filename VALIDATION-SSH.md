@@ -47,6 +47,10 @@ Assertions:
   refusal marker are present and that the attach operand stays the final line.
   It never evaluates the script, so the version comparison itself is covered by
   JVM tests with a fixture executable.
+- The TUI roster exec request is the single `herdr api snapshot` command. The
+  catalog is a separate `herdr machine list --json` exec, and probes are one
+  `herdr --machine <id> api snapshot` exec each; the loopback fixture does not
+  cover those two follow-up commands.
 - On one authenticated SSH transport the fixture lists agents while the old
   PTY still accepts input, rejects a candidate and keeps the old terminal,
   then cancels a pending list without closing that terminal. A successful
@@ -62,7 +66,8 @@ Assertions:
   readiness requires SSH PTY and exec acceptance plus a 200 ms open grace;
   it does not require terminal output from a quiet agent.
 - Core list parser unit tests cover the expected layout, empty/error cases, and
-  quoting a shell-sensitive address. The loopback fixture verifies the
+  quoting a shell-sensitive address. The fixture decodes the octal `pocket_addr`
+  prelude and checks the exact `attach -- "$pocket_addr"` form. The loopback fixture verifies the
   `/bin/sh -c` argument structure and final invocation without evaluating
   any command strings.
 

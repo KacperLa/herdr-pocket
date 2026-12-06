@@ -66,27 +66,32 @@ object CoreSessions {
         notFound = "Herdr Core (hc) not found on PATH or in ~/.local/bin.",
     )
 
-    fun listCommand(): String = ShellCommand.exec(cli, listOf("ls", "--json"))
-    fun attachCommand(address: String): String {
-        // Inspect help, not session output. An older hc keeps its existing attach path.
+    internal fun listCommand(): RemoteCommand = ShellCommand.exec(cli, listOf("ls", "--json"))
+    internal fun attachCommand(address: String): RemoteCommand {
+        require(address.isNotEmpty())
+        // A PTY cannot carry its script on stdin, so the address is embedded in a
+        // shell string a non-POSIX login shell may re-parse. Send it as octal bytes.
+        val bytes = ShellCommand.octalBytes(address)
         val history = """
+            pocket_addr=${'$'}(printf '%b' '$bytes')
             case "${'$'}("${'$'}hc_bin" attach --help 2>/dev/null)" in
-                *--history*) exec "${'$'}hc_bin" attach --history 1000 -- ${ShellCommand.quote(address)} ;;
+                *--history*) exec "${'$'}hc_bin" attach --history 1000 -- "${'$'}pocket_addr" ;;
             esac
         """.trimIndent()
-        return ShellCommand.exec(cli, listOf("attach", "--", address), prelude = history)
+        return ShellCommand.script(cli, "exec \"${'$'}hc_bin\" 'attach' '--' \"${'$'}pocket_addr\"",
+            prelude = history, viaStdin = false)
     }
 
     fun canCreate(name: String, program: String): Boolean =
         name.matches(Regex("[a-z0-9_-]{1,32}")) &&
             program.matches(Regex("[A-Za-z0-9_./+][A-Za-z0-9_./+-]{0,255}"))
 
-    fun createCommand(name: String, program: String): String {
+    internal fun createCommand(name: String, program: String): RemoteCommand {
         require(canCreate(name, program))
         return ShellCommand.exec(cli, listOf("run", "--bg", "--json", "--no-parent", "--name", name, "--", program))
     }
 
-    fun createShellCommand(name:String):String {
+    internal fun createShellCommand(name:String):RemoteCommand {
         require(canCreate(name,"sh"))
         return ShellCommand.exec(cli, listOf("run", "--bg", "--json", "--no-parent", "--name", name))
     }

@@ -2,6 +2,7 @@ package dev.kaspy.herdr
 
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 
@@ -31,88 +32,97 @@ class RemoteMachinesTest {
         assertNull(TuiAgents.parse(snapshot).single().remoteMachine)
         assertEquals("term_local", TuiAgents.parse(snapshot).single().address)
         assertTrue(TuiAgents.machines("[]").isEmpty())
-        assertTrue(runCatching { TuiAgents.parse("POCKET1\nnot-a-frame") }.isFailure)
+        assertTrue(checkNotNull(RemoteMachines.parseCatalog("[]")).isEmpty())
+        assertNull(RemoteMachines.parseCatalog("not json"))
     }
 
     @Test fun reachableRemoteSessionsStayDistinctFromLocalOnesWithTheSameIds() {
-        val payload = frame(
-            local = agentSnapshot("term_same", "w", "Local agent"),
-            machines = listOf(
-                machine(build, "Build", "dev@workbox", enabled = true),
-                machine(auth, "Laptop", "ssh://dev@laptop:2222/", enabled = true),
-                machine(off, "Spare", "spare.example", enabled = false),
-                machine(down, "Far", "far.example", enabled = true),
-            ),
-            probes = listOf(
-                Probe(build, "ok", agentSnapshot("term_same", "w", "Remote agent")),
-                Probe(auth, "auth", null),
-                Probe(down, "error", null),
-            ),
+        val local = agentSnapshot("term_same", "w", "Local agent")
+        val catalog = "[" + listOf(
+            machine(build, "Build", "dev@workbox", enabled = true),
+            machine(auth, "Laptop", "ssh://dev@laptop:2222/", enabled = true),
+            machine(off, "Spare", "spare.example", enabled = false),
+            machine(down, "Far", "far.example", enabled = true),
+        ).joinToString(",") + "]"
+        val machines = checkNotNull(RemoteMachines.parseCatalog(catalog))
+        val probes = listOf(
+            RemoteProbe(build, RemoteProbeStatus.OK, agentSnapshot("term_same", "w", "Remote agent")),
+            RemoteProbe(auth, RemoteProbeStatus.AUTH, null),
+            RemoteProbe(down, RemoteProbeStatus.ERROR, null),
         )
-        val sessions = TuiAgents.parse(payload)
+        val projected = projectRemotes(machines, probes, emptySet(), emptyList(),
+            1_700_000_000_000L, TuiAgents::snapshotSessions)
+        val sessions = TuiAgents.parse(local) + projected.sessions
         assertEquals(listOf("term_same", "remote:$build:term_same"), sessions.map { it.address })
         val remote = sessions[1]
         assertEquals("Build", remote.remoteMachine?.label)
         assertEquals("workbox", remote.remoteMachine?.host)
         assertEquals("term_same", remote.tuiLocation?.terminalId)
         assertEquals(RemoteConnection.ONLINE, remote.remoteMachine?.connection)
-        val machines = TuiAgents.machines(payload)
-        assertEquals(listOf(build, auth, off, down), machines.map { it.id })
+        val listed = projected.machines
+        assertEquals(listOf(build, auth, off, down), listed.map { it.id })
         assertEquals(listOf(RemoteConnection.ONLINE, RemoteConnection.AUTH, RemoteConnection.DISABLED, RemoteConnection.ATTENTION),
-            machines.map { it.connection })
-        assertEquals("laptop", machines[1].host)
+            listed.map { it.connection })
+        assertEquals("laptop", listed[1].host)
         val machine = checkNotNull(remote.remoteMachine)
         assertEquals("Remote · Build · workbox", "Remote · " + remoteMachineCaption(machine))
         assertEquals("workbox", remoteMachineDetail(machine))
-        assertEquals("auth", remoteMachineDetail(machines[1]))
+        assertEquals("auth", remoteMachineDetail(listed[1]))
         val spaces = spacesRoster(sessions)
         assertEquals(listOf("w", "remote:$build:w"), spaces.map { it.id })
         assertEquals("Space", spaces[1].label)
         assertNull(rosterWorkspaceTerminalDestination(spaces[1].id, AgentBackend.TUI,
-            TuiMutations.workspaceChoices(payload)))
-        assertEquals("w", TuiMutations.workspaceChoices(payload).single().id)
-        val groups = rosterMachineGroups(sessions, machines, "", SpaceStatusFilter.ALL)
+            TuiMutations.workspaceChoices(local)))
+        assertEquals("w", TuiMutations.workspaceChoices(local).single().id)
+        val groups = rosterMachineGroups(sessions, listed, "", SpaceStatusFilter.ALL)
         assertEquals(listOf("Local", "Build", "Laptop", "Spare", "Far"), groups.map { it.title })
         assertTrue(groups[2].workspaces.isEmpty())
         assertTrue(groups[3].workspaces.isEmpty())
         assertEquals(listOf("remote:$build:term_same"), filteredAgentRoster(sessions, "workbox").map { it.address })
-        assertEquals(listOf("Laptop"), rosterMachineGroups(sessions, machines, "Laptop", SpaceStatusFilter.ALL)
+        assertEquals(listOf("Laptop"), rosterMachineGroups(sessions, listed, "Laptop", SpaceStatusFilter.ALL)
             .filter { it.machine != null }.map { it.title })
-        assertTrue(rosterMachineGroups(sessions, machines, "", SpaceStatusFilter.BLOCKED)
+        assertTrue(rosterMachineGroups(sessions, listed, "", SpaceStatusFilter.BLOCKED)
             .none { it.machine?.id == auth })
         assertEquals("Laptop needs SSH authentication on the Herdr host. Sign in from the Herdr terminal, then refresh.",
-            (remoteOpen(sessions[1].copy(remoteMachine = machines[1])) as RemoteOpen.Unavailable).message)
+            (remoteOpen(sessions[1].copy(remoteMachine = listed[1])) as RemoteOpen.Unavailable).message)
     }
 
     @Test fun ninthEnabledMachineIsListedUncheckedAndABadSnapshotIsNotOnline() {
-        val machines = (0 until 9).map { index ->
+        val catalog = "[" + (0 until 9).joinToString(",") { index ->
             machine("%032x".format(index), "M$index", "h$index", enabled = true)
-        }
+        } + "]"
+        val machines = checkNotNull(RemoteMachines.parseCatalog(catalog))
         val probes = (0 until 8).map { index ->
-            Probe("%032x".format(index), if (index == 7) "ok" else "error",
+            RemoteProbe("%032x".format(index), if (index == 7) RemoteProbeStatus.OK else RemoteProbeStatus.ERROR,
                 if (index == 7) "not json" else null)
         }
-        val payload = frame(agentSnapshot("term_local", "w", "Local"), machines, probes)
-        val listed = TuiAgents.machines(payload)
+        val local = agentSnapshot("term_local", "w", "Local")
+        val projected = projectRemotes(machines, probes, emptySet(), emptyList(),
+            1_700_000_000_000L, TuiAgents::snapshotSessions)
+        val listed = projected.machines
         assertEquals(RemoteConnection.UNCHECKED, listed.last().connection)
         assertEquals(RemoteConnection.ATTENTION, listed[7].connection)
-        assertEquals(listOf("term_local"), TuiAgents.parse(payload).map { it.address })
+        assertEquals(listOf("term_local"), TuiAgents.parse(local).map { it.address })
+        assertTrue(projected.sessions.isEmpty())
         assertTrue(rosterMachineGroups(emptyList(), listed, "", SpaceStatusFilter.ALL).any { it.title == "M8" })
     }
 
     @Test fun launchUsesRemoteAndRejectsUnsafeOrOfflineTargets() {
         val online = sample(build, "Build", "dev@workbox", "default", RemoteConnection.ONLINE)
         val named = online.copy(session = "agents", target = "dev@work box")
-        assertFalse(TuiAgents.remoteLaunchCommand(online).contains("--session"))
-        assertTrue(TuiAgents.remoteLaunchCommand(online).contains("'--remote'"))
-        assertTrue(TuiAgents.remoteLaunchCommand(online).contains("'dev@workbox'"))
-        val namedCommand = TuiAgents.remoteLaunchCommand(named)
+        assertFalse(TuiAgents.remoteLaunchCommand(online).command.contains("--session"))
+        assertTrue(TuiAgents.remoteLaunchCommand(online).command.contains("'--remote'"))
+        assertTrue(TuiAgents.remoteLaunchCommand(online).command.contains("'dev@workbox'"))
+        val namedCommand = TuiAgents.remoteLaunchCommand(named).command
         val sessionAt = namedCommand.indexOf(ShellCommand.quote("--session"))
         val remoteAt = namedCommand.indexOf(ShellCommand.quote("--remote"))
         assertTrue(sessionAt >= 0 && remoteAt > sessionAt)
         assertTrue(namedCommand.contains(ShellCommand.quote("agents")))
         assertTrue(namedCommand.contains(ShellCommand.quote("dev@work box")))
         assertTrue(runCatching { TuiAgents.remoteLaunchCommand(online.copy(target = "-oProxyCommand=id")) }.isFailure)
+        assertFalse(RemoteMachines.safeTarget("dev@o'brien"))
+        assertFalse(RemoteMachines.safeTarget("dev@ho\\st"))
+        assertTrue(RemoteMachines.safeTarget("ssh://dev@work box:2222/[1]"))
         assertTrue(runCatching { TuiAgents.attachCommand("remote:$build:term_same") }.isFailure)
         val unavailable = remoteOpen(CoreSession("remote:$build:term", "Agent", "live", "Codex", null,
             remoteMachine = online.copy(connection = RemoteConnection.DISABLED)))
@@ -125,14 +135,14 @@ class RemoteMachinesTest {
         val now = 1_700_000_000_000L
         val catalog = listOf(sample(build, "Build", "dev@workbox", "default", RemoteConnection.UNCHECKED))
         val snapshot = agentSnapshot("term_same", "w", "Remote agent")
-        val online = projectRemotes(catalog, listOf(RemoteProbe(build, "ok", snapshot)), emptySet(),
+        val online = projectRemotes(catalog, listOf(RemoteProbe(build, RemoteProbeStatus.OK, snapshot)), emptySet(),
             emptyList(), now, TuiAgents::snapshotSessions)
         assertEquals(RemoteConnection.ONLINE, online.machines.single().connection)
         assertFalse(online.machines.single().stale)
         assertEquals(listOf("remote:$build:term_same"), online.sessions.map { it.address })
 
         val later = now + 120_000
-        val failed = projectRemotes(online.machines, listOf(RemoteProbe(build, "error", null)), emptySet(),
+        val failed = projectRemotes(online.machines, listOf(RemoteProbe(build, RemoteProbeStatus.ERROR, null)), emptySet(),
             online.memory, later, TuiAgents::snapshotSessions)
         assertEquals(RemoteConnection.ATTENTION, failed.machines.single().connection)
         assertTrue(failed.machines.single().stale)
@@ -142,13 +152,13 @@ class RemoteMachinesTest {
         assertEquals(RemoteConnection.ATTENTION, failed.sessions.single().remoteMachine?.connection)
         assertTrue(remoteOpen(failed.sessions.single()) is RemoteOpen.Unavailable)
 
-        val denied = projectRemotes(online.machines, listOf(RemoteProbe(build, "auth", null)), emptySet(),
+        val denied = projectRemotes(online.machines, listOf(RemoteProbe(build, RemoteProbeStatus.AUTH, null)), emptySet(),
             online.memory, later, TuiAgents::snapshotSessions)
         assertEquals(RemoteConnection.AUTH, denied.machines.single().connection)
         assertTrue(denied.machines.single().stale)
         assertEquals("remote:$build:term_same", denied.sessions.single().address)
 
-        val omitted = projectRemotes(online.machines, listOf(RemoteProbe(build, "omit", null)), emptySet(),
+        val omitted = projectRemotes(online.machines, listOf(RemoteProbe(build, RemoteProbeStatus.OMIT, null)), emptySet(),
             online.memory, later, TuiAgents::snapshotSessions)
         assertEquals(RemoteConnection.UNCHECKED, omitted.machines.single().connection)
         assertTrue(omitted.machines.single().stale)
@@ -186,7 +196,7 @@ class RemoteMachinesTest {
         assertEquals(RemoteConnection.UNCHECKED, first.machines[1].connection)
 
         val snapshot = agentSnapshot("term_same", "w", "Remote agent")
-        val online = projectRemotes(catalog, listOf(RemoteProbe(build, "ok", snapshot)), emptySet(),
+        val online = projectRemotes(catalog, listOf(RemoteProbe(build, RemoteProbeStatus.OK, snapshot)), emptySet(),
             emptyList(), now, TuiAgents::snapshotSessions)
         val again = projectRemotes(online.machines, emptyList(), setOf(build), online.memory,
             now + 60_000, TuiAgents::snapshotSessions)
@@ -196,7 +206,7 @@ class RemoteMachinesTest {
         assertEquals(RemoteConnection.UNCHECKED, again.machines[1].connection)
         assertTrue(RemoteMachines.unavailableMessage(again.machines[0]).contains("last snapshot"))
         val secondBatch = projectRemotes(listOf(online.machines[0], catalog[1]),
-            listOf(RemoteProbe(auth, "error", null)), emptySet(), online.memory,
+            listOf(RemoteProbe(auth, RemoteProbeStatus.ERROR, null)), emptySet(), online.memory,
             now + 60_000, TuiAgents::snapshotSessions)
         assertEquals(RemoteConnection.ONLINE, secondBatch.machines[0].connection)
         assertEquals(RemoteConnection.ATTENTION, secondBatch.machines[1].connection)
@@ -211,22 +221,29 @@ class RemoteMachinesTest {
 
     @Test fun probesRunInBatchesOfFourWithVisibleMachinesFirst() {
         val ids = (0 until 9).map { "%032x".format(it) }
-        assertTrue(runCatching { TuiAgents.probeCommand(emptyList()) }.isFailure)
-        assertTrue(runCatching { TuiAgents.probeCommand(ids.take(5)) }.isFailure)
-        assertFalse(TuiAgents.listCommand().contains("--machine"))
+        val probe = TuiAgents.probeCommand(build)
+        assertEquals("/bin/sh -s", probe.command)
+        val body = probe.stdin!!.toString(Charsets.UTF_8)
+        assertTrue(body.contains(ShellCommand.quote("--machine")))
+        assertTrue(body.contains(ShellCommand.quote(build)))
+        assertTrue(body.contains("exec "))
+        for (needle in listOf("timeout", "mktemp", " tr ", "wc ", "POCKET2")) assertFalse(body.contains(needle))
+        assertTrue(runCatching { TuiAgents.probeCommand("not-a-machine") }.isFailure)
+        assertFalse(TuiAgents.listCommand().stdin!!.toString(Charsets.UTF_8).contains("--machine"))
         val queue = RemoteProbeQueue()
         queue.reset(ids)
         queue.prioritize(listOf(ids[8], ids[3], "not-a-machine"))
         val first = queue.takeBatch()
         assertEquals(listOf(ids[8], ids[3], ids[0], ids[1]), first)
         assertTrue(queue.takeBatch().isEmpty())
+        assertEquals(RemoteMachines.PROBE_BATCH, queue.inflight.size)
         queue.requeueInflight()
         assertEquals(first, queue.takeBatch())
-        queue.finishInflight()
+        first.forEach { queue.finish(it) }
         assertEquals(listOf(ids[2], ids[4], ids[5], ids[6]), queue.takeBatch())
-        queue.finishInflight()
+        repeat(4) { queue.finish(queue.inflight.first()) }
         assertEquals(listOf(ids[7]), queue.takeBatch())
-        queue.finishInflight()
+        queue.finish(ids[7])
         assertTrue(queue.takeBatch().isEmpty())
         assertEquals(build, remoteMachineIdFromRosterKey("machine:$build"))
         assertNull(remoteMachineIdFromRosterKey("machine:local"))
@@ -236,6 +253,19 @@ class RemoteMachinesTest {
         assertNull(remoteMachineIdFromRosterKey("terminal:term"))
     }
 
+    @Test fun batchFillsConcurrencyThenRefillsAfterOneFinish() {
+        val ids = (0 until 6).map { "%032x".format(it) }
+        val queue = RemoteProbeQueue()
+        queue.reset(ids)
+        val first = queue.takeBatch(RemoteMachines.PROBE_BATCH)
+        assertEquals(4, first.size)
+        assertEquals(ids.take(4), first)
+        assertTrue(queue.takeBatch(RemoteMachines.PROBE_BATCH).isEmpty())
+        queue.finish(first.first())
+        assertEquals(listOf(ids[4]), queue.takeBatch(RemoteMachines.PROBE_BATCH))
+        assertEquals(ids.subList(1, 5), queue.inflight)
+    }
+
     @Test fun reopeningRosterKeepsStaleSnapshotOnlyOnTheSameTransport() {
         val queue = RemoteProbeQueue()
         val transport = Any()
@@ -243,7 +273,7 @@ class RemoteMachinesTest {
         val catalog = listOf(sample(build, "Build", "dev@workbox", "default", RemoteConnection.UNCHECKED))
         val snapshot = agentSnapshot("term_same", "w", "Remote")
         queue.scopeTo(transport)
-        queue.memory = projectRemotes(catalog, listOf(RemoteProbe(build, "ok", snapshot)), emptySet(),
+        queue.memory = projectRemotes(catalog, listOf(RemoteProbe(build, RemoteProbeStatus.OK, snapshot)), emptySet(),
             emptyList(), now, TuiAgents::snapshotSessions).memory
 
         // The terminal switch clears roster/probe state but keeps its SSH transport.
@@ -261,32 +291,49 @@ class RemoteMachinesTest {
         assertTrue(other.sessions.isEmpty())
     }
 
-    @Test fun omittedBatchSnapshotsRetryAloneButOversizedSingletonDoesNotLoop() {
+    @Test fun oversizedProbeIsOmittedAndTheQueueDoesNotLoop() {
+        val oversized = RemoteMachines.classify(build, 0, ByteArray(10), ByteArray(0), tooLarge = true)
+        assertEquals(RemoteProbeStatus.OMIT, oversized.status)
+        assertNull(oversized.snapshot)
         val queue = RemoteProbeQueue()
-        queue.reset(listOf(build, auth, off, down))
-        assertEquals(listOf(build, auth, off, down), queue.takeBatch())
-        queue.finishInflight(listOf(auth, off))
-        assertEquals(listOf(auth), queue.takeBatch())
-        queue.requeueInflight()
-        assertEquals(listOf(auth), queue.takeBatch())
-        queue.finishInflight(listOf(auth))
-        assertEquals(listOf(off), queue.takeBatch())
-        queue.finishInflight()
-        assertTrue(queue.takeBatch().isEmpty())
+        queue.reset(listOf(build, auth))
+        assertEquals(listOf(build), queue.takeBatch(1))
+        queue.finish(build)
+        assertEquals(listOf(auth), queue.takeBatch(1))
+        queue.finish(auth)
+        assertTrue(queue.takeBatch(1).isEmpty())
+    }
+
+    @Test fun classifyMapsExitOutputAndSizes() {
+        val snapshot = agentSnapshot("term_same", "w", "Remote agent")
+        val ok = RemoteMachines.classify(build, 0, snapshot.toByteArray(), ByteArray(0))
+        assertEquals(RemoteProbeStatus.OK, ok.status)
+        assertEquals(snapshot, ok.snapshot)
+        assertEquals(RemoteProbeStatus.AUTH,
+            RemoteMachines.classify(build, 255, ByteArray(0), "Permission denied (publickey).".toByteArray()).status)
+        assertEquals(RemoteProbeStatus.AUTH,
+            RemoteMachines.classify(build, 255, ByteArray(0), "signing failed: agent refused".toByteArray()).status)
+        assertEquals(RemoteProbeStatus.ERROR,
+            RemoteMachines.classify(build, 1, ByteArray(0), "connection refused".toByteArray()).status)
+        assertEquals(RemoteProbeStatus.OMIT,
+            RemoteMachines.classify(build, 0, snapshot.toByteArray(), ByteArray(0), tooLarge = true).status)
+        assertEquals(RemoteProbeStatus.ERROR,
+            RemoteMachines.classify(build, 0, ByteArray(0), ByteArray(0)).status)
     }
 
     @Test fun sixtyFifthMachineDoesNotHideCatalogOrLocalRoster() {
         val ids = (0..64).map { "%032x".format(it) }
-        val machines = ids.map { machine(it, "Machine $it", "host-$it", enabled = true) }
-        val roster = frame(agentSnapshot("term_local", "w", "Local"), machines, emptyList())
-        assertEquals(ids, TuiAgents.machines(roster).map { it.id })
-        assertEquals(listOf("term_local"), TuiAgents.parse(roster).map { it.address })
+        val catalog = "[" + ids.map { machine(it, "Machine $it", "host-$it", enabled = true) }.joinToString(",") + "]"
+        assertEquals(ids, TuiAgents.machines(catalog).map { it.id })
+        val local = agentSnapshot("term_local", "w", "Local")
+        assertEquals(listOf("term_local"), TuiAgents.parse(local).map { it.address })
     }
 
     @Test fun oversizedRemoteSnapshotLeavesTheLocalRosterAndMarksThatMachineUnchecked() {
         val small = "11111111111111111111111111111111"
         val large = "22222222222222222222222222222222"
         val root = Files.createTempDirectory("herdr machines ").toFile()
+        val tools = coreutilsPath(root)
         try {
             val app = root.resolve(".local/bin/herdr")
             checkNotNull(app.parentFile).mkdirs()
@@ -321,13 +368,22 @@ class RemoteMachinesTest {
             assertTrue(app.setExecutable(true))
             val out = root.resolve("stdout")
             val err = root.resolve("stderr")
-            val process = ProcessBuilder("/bin/sh", "-c", TuiAgents.listCommand())
-            process.environment()["PATH"] = "/usr/bin:/bin"
-            process.environment()["HOME"] = root.path
-            process.redirectOutput(out)
-            process.redirectError(err)
-            val started = process.start()
-            var probing: Process? = null
+            val started = startRemote(TuiAgents.listCommand()) {
+                it.environment()["PATH"] = "/usr/bin:/bin:$tools"
+                it.environment()["HOME"] = root.path
+                it.redirectOutput(out)
+                it.redirectError(err)
+            }
+            val smallOut = root.resolve("small")
+            val largeOut = root.resolve("large")
+            fun probe(id: String, target: File) = startRemote(TuiAgents.probeCommand(id)) {
+                it.environment()["PATH"] = "/usr/bin:/bin:$tools"
+                it.environment()["HOME"] = root.path
+                it.redirectOutput(target)
+                it.redirectError(err)
+            }
+            var smallRun: Process? = null
+            var largeRun: Process? = null
             try {
                 val finished = started.waitFor(8, TimeUnit.SECONDS)
                 assertTrue(err.readText().ifEmpty { out.readText().take(180) }, finished)
@@ -337,28 +393,37 @@ class RemoteMachinesTest {
                 val sessions = TuiAgents.parse(data)
                 assertEquals(listOf("term_local"), sessions.map { it.address })
                 assertEquals("Local", sessions[0].name)
+                val catalogOut = root.resolve("catalog")
+                val catalog = startRemote(TuiAgents.catalogCommand()) {
+                    it.environment()["PATH"] = "/usr/bin:/bin:$tools"
+                    it.environment()["HOME"] = root.path
+                    it.redirectOutput(catalogOut)
+                    it.redirectError(err)
+                }
+                assertTrue(catalog.waitFor(8, TimeUnit.SECONDS))
+                assertEquals(0, catalog.exitValue())
                 assertEquals(listOf(RemoteConnection.UNCHECKED, RemoteConnection.UNCHECKED, RemoteConnection.UNCHECKED),
-                    TuiAgents.machines(data).map { it.connection })
+                    TuiAgents.machines(catalogOut.readText()).map { it.connection })
                 assertFalse(root.resolve("calls").readText().contains("--machine"))
-                val probe = ProcessBuilder("/bin/sh", "-c", TuiAgents.probeCommand(listOf(small, large)))
-                probe.environment()["PATH"] = "/usr/bin:/bin"
-                probe.environment()["HOME"] = root.path
-                probe.redirectOutput(out)
-                probe.redirectError(err)
-                val running = probe.start()
-                probing = running
-                val probeFinished = running.waitFor(8, TimeUnit.SECONDS)
-                assertTrue(err.readText().ifEmpty { out.readText().take(180) }, probeFinished)
-                assertEquals(err.readText(), 0, running.exitValue())
-                val probed = out.readText()
-                assertFalse(probed.contains("term_far"))
-                val results = checkNotNull(RemoteMachines.unwrapProbes(probed))
-                assertEquals(listOf("ok", "omit"), results.map { it.status })
-                assertTrue(results[0].snapshot.orEmpty().contains("term_small"))
-                assertNull(results[1].snapshot)
+                smallRun = probe(small, smallOut)
+                assertTrue(err.readText().ifEmpty { smallOut.readText().take(180) }, smallRun.waitFor(8, TimeUnit.SECONDS))
+                assertEquals(0, smallRun.exitValue())
+                val smallProbe = RemoteMachines.classify(small, smallRun.exitValue(),
+                    smallOut.readBytes(), err.readText().toByteArray())
+                assertEquals(RemoteProbeStatus.OK, smallProbe.status)
+                assertTrue(smallProbe.snapshot.orEmpty().contains("term_small"))
+                largeRun = probe(large, largeOut)
+                assertTrue(err.readText().ifEmpty { largeOut.readText().take(180) }, largeRun.waitFor(8, TimeUnit.SECONDS))
+                assertEquals(0, largeRun.exitValue())
+                assertTrue(largeOut.readText().contains("term_far"))
+                val largeProbe = RemoteMachines.classify(large, largeRun.exitValue(),
+                    largeOut.readBytes(), err.readText().toByteArray(), tooLarge = true)
+                assertEquals(RemoteProbeStatus.OMIT, largeProbe.status)
+                assertNull(largeProbe.snapshot)
             } finally {
                 started.destroyForcibly()
-                probing?.destroyForcibly()
+                smallRun?.destroyForcibly()
+                largeRun?.destroyForcibly()
             }
         } finally {
             root.deleteRecursively()
@@ -367,6 +432,7 @@ class RemoteMachinesTest {
 
     @Test fun listCommandProbesEnabledMachinesAndKeepsOlderHerdrOnTheRawSnapshot() {
         val root = Files.createTempDirectory("herdr machines ").toFile()
+        val tools = coreutilsPath(root)
         try {
             val app = root.resolve(".local/bin/herdr")
             checkNotNull(app.parentFile).mkdirs()
@@ -391,37 +457,57 @@ class RemoteMachinesTest {
             """.trimIndent() + "\n")
             assertTrue(app.setExecutable(true))
             val calls = root.resolve("calls")
-            val process = ProcessBuilder("/bin/sh", "-c", TuiAgents.listCommand())
-            // Keep herdr off PATH so the resolver uses ~/.local/bin, but leave timeout and cat available.
-            process.environment()["PATH"] = "/usr/bin:/bin"
-            process.environment()["HOME"] = root.path
-            val started = process.start()
+            val started = startRemote(TuiAgents.listCommand()) {
+                // Keep herdr off PATH so the resolver uses ~/.local/bin, but leave timeout and cat available.
+                it.environment()["PATH"] = "/usr/bin:/bin:$tools"
+                it.environment()["HOME"] = root.path
+            }
             assertTrue(started.waitFor(5, TimeUnit.SECONDS))
             assertEquals(0, started.exitValue())
             val data = started.inputStream.bufferedReader().readText()
             val argv = calls.readLines()
-            assertEquals(listOf("api snapshot", "machine list --json"), argv)
+            assertEquals(listOf("api snapshot"), argv)
             assertFalse(argv.any { it.contains("--machine") })
             val sessions = TuiAgents.parse(data)
             assertEquals(listOf("term_same"), sessions.map { it.address })
             assertEquals("Local agent", sessions.single().name)
-            val listed = TuiAgents.machines(data)
+            calls.writeText("")
+            val catalogRun = startRemote(TuiAgents.catalogCommand()) {
+                it.environment()["PATH"] = "/usr/bin:/bin:$tools"
+                it.environment()["HOME"] = root.path
+            }
+            assertTrue(catalogRun.waitFor(5, TimeUnit.SECONDS))
+            assertEquals(0, catalogRun.exitValue())
+            val catalogData = catalogRun.inputStream.bufferedReader().readText()
+            assertEquals(listOf("machine list --json"), calls.readLines())
+            val listed = TuiAgents.machines(catalogData)
             assertEquals(listOf(RemoteConnection.UNCHECKED, RemoteConnection.UNCHECKED, RemoteConnection.DISABLED),
                 listed.map { it.connection })
             assertEquals("Build } weird", listed[0].label)
             calls.writeText("")
-            val probe = ProcessBuilder("/bin/sh", "-c", TuiAgents.probeCommand(listOf(build, auth)))
-            probe.environment()["PATH"] = "/usr/bin:/bin"
-            probe.environment()["HOME"] = root.path
-            val probing = probe.start()
-            assertTrue(probing.waitFor(5, TimeUnit.SECONDS))
-            assertEquals(0, probing.exitValue())
-            val probed = probing.inputStream.bufferedReader().readText()
+            fun probe(id: String) = startRemote(TuiAgents.probeCommand(id)) {
+                it.environment()["PATH"] = "/usr/bin:/bin:$tools"
+                it.environment()["HOME"] = root.path
+            }
+            val builds = probe(build)
+            assertTrue(builds.waitFor(5, TimeUnit.SECONDS))
+            assertEquals(0, builds.exitValue())
+            val buildOut = builds.inputStream.readBytes()
+            val buildErr = builds.errorStream.readBytes()
+            val laptops = probe(auth)
+            assertTrue(laptops.waitFor(5, TimeUnit.SECONDS))
+            assertEquals(1, laptops.exitValue())
+            val authOut = laptops.inputStream.readBytes()
+            val authErr = laptops.errorStream.readBytes()
             val probedArgv = calls.readLines()
             assertEquals(setOf("--machine $build api snapshot", "--machine $auth api snapshot"), probedArgv.toSet())
             assertFalse(probedArgv.any { it.contains(off) })
-            val results = checkNotNull(RemoteMachines.unwrapProbes(probed))
-            assertEquals(listOf(build to "ok", auth to "auth"), results.map { it.id to it.status })
+            val results = listOf(
+                RemoteMachines.classify(build, builds.exitValue(), buildOut, buildErr),
+                RemoteMachines.classify(auth, laptops.exitValue(), authOut, authErr),
+            )
+            assertEquals(listOf(build to RemoteProbeStatus.OK, auth to RemoteProbeStatus.AUTH),
+                results.map { it.id to it.status })
             val projected = projectRemotes(listed, results, emptySet(), emptyList(),
                 1_700_000_000_000L, TuiAgents::snapshotSessions)
             assertEquals(listOf(RemoteConnection.ONLINE, RemoteConnection.AUTH, RemoteConnection.DISABLED),
@@ -432,8 +518,6 @@ class RemoteMachinesTest {
             root.deleteRecursively()
         }
     }
-
-    private data class Probe(val id: String, val status: String, val snapshot: String?)
 
     private fun sample(
         id: String, label: String, target: String, session: String, connection: RemoteConnection,
@@ -449,18 +533,4 @@ class RemoteMachinesTest {
             "name":"$name","agent":"codex","agent_status":"working"}]
         }}}
     """.trimIndent()
-
-    private fun frame(local: String, machines: List<String>, probes: List<Probe>): String = buildString {
-        fun blob(value: String) {
-            append(value.toByteArray(Charsets.UTF_8).size).append('\n').append(value).append('\n')
-        }
-        append("POCKET1\n")
-        blob(local)
-        blob("[" + machines.joinToString(",") + "]")
-        append(probes.size).append('\n')
-        for (probe in probes) {
-            append(probe.id).append('\n').append(probe.status).append('\n')
-            blob(if (probe.status == "ok") probe.snapshot.orEmpty() else "")
-        }
-    }
 }

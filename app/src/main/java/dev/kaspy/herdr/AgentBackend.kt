@@ -68,51 +68,39 @@ internal object TuiAgents {
         it.matches(Regex("[A-Za-z0-9._-]{1,64}")) && it!="." && it!=".." && !it.startsWith('-')
     }
 
-    fun listCommand(session:String?=null):String {
+    fun listCommand(session:String?=null):RemoteCommand = resolve(listOf("api","snapshot"),session)
+
+    /** The saved-machine catalog is client-global; --session cannot be combined with it. */
+    fun catalogCommand():RemoteCommand = resolve(listOf("machine","list","--json"),null)
+
+    fun legacyListCommand(session:String?=null):RemoteCommand {
         val scoped=sessionSelector(session)
         fun call(vararg args:String)=ShellCommand.call(cli,args.toList(),scoped)
-        val snapshot=call("api","snapshot")
-        val agents=call("agent","list")
-        val panes=call("pane","list")
-        val tabs=call("tab","list")
-        val workspaces=call("workspace","list")
-        // The machine catalog is client-global. --machine cannot be combined with --session.
-        val machineList=ShellCommand.call(cli,listOf("machine","list","--json"))
-        val roster="""
-            umask 077
-            # The Herdr binary is already resolved. Utilities stay on the
-            # standard paths even when the account's PATH cannot see them.
-            PATH="/usr/bin:/bin${'$'}{PATH:+:${'$'}PATH}"
-            pocket_base="${'$'}{HOME:-/tmp}"
-            pocket_local="${'$'}pocket_base/.herdr-pocket-local.${'$'}${'$'}"
-            pocket_list="${'$'}pocket_base/.herdr-pocket-machines.${'$'}${'$'}"
-            trap 'rm -f "${'$'}pocket_local" "${'$'}pocket_list"; [ -n "${'$'}{pocket_dir:-}" ] && rm -rf "${'$'}pocket_dir"' EXIT
-            if $snapshot > "${'$'}pocket_local" 2>/dev/null && [ -s "${'$'}pocket_local" ]; then
-                ${remoteRoster(machineList)}
-            fi
+        val agents=call("agent","list"); val panes=call("pane","list")
+        val tabs=call("tab","list"); val workspaces=call("workspace","list")
+        return ShellCommand.script(cli, """
             pocket_agents=${'$'}($agents) || exit ${'$'}?
             pocket_panes=${'$'}($panes 2>/dev/null) || pocket_panes=null
             pocket_tabs=${'$'}($tabs 2>/dev/null) || pocket_tabs=null
             pocket_workspaces=${'$'}($workspaces 2>/dev/null) || pocket_workspaces=null
             printf '{"pocket_legacy":true,"agent_list":%s,"pane_list":%s,"tab_list":%s,"workspace_list":%s}\n' \
                 "${'$'}pocket_agents" "${'$'}{pocket_panes:-null}" "${'$'}{pocket_tabs:-null}" "${'$'}{pocket_workspaces:-null}"
-        """.trimIndent()
-        return ShellCommand.script(cli,roster)
+        """.trimIndent())
     }
 
-    fun attachCommand(address:String,session:String?=null):String {
+    fun attachCommand(address:String,session:String?=null):RemoteCommand {
         require(terminalId.matches(address))
         require(!address.startsWith("remote:"))
         // Stable CLI takes the non-option terminal ID as its first operand; it rejects "--".
         // No --takeover: the existing viewer must retain ownership.
-        return resolve(listOf("terminal","attach",address),session,minimumVersion)
+        return resolve(listOf("terminal","attach",address),session,minimumVersion,viaStdin=false)
     }
 
     /**
      * Opens the saved machine's Herdr session. Herdr rejects `terminal attach`
      * through `--machine`; `--remote` is the supported way to show that machine.
      */
-    fun remoteLaunchCommand(machine:RemoteMachine):String {
+    fun remoteLaunchCommand(machine:RemoteMachine):RemoteCommand {
         require(machine.connection==RemoteConnection.ONLINE)
         require(Regex("[0-9a-f]{32}").matches(machine.id))
         require(RemoteMachines.safeTarget(machine.target))
@@ -120,35 +108,12 @@ internal object TuiAgents {
         return resolve(buildList {
             if(session!=null) { add("--session"); add(session) }
             add("--remote"); add(machine.target)
-        },null)
+        },null,viaStdin=false)
     }
 
-    fun machines(json:String):List<RemoteMachine> {
-        if(!json.startsWith("POCKET1\n")) return emptyList()
-        val roster=runCatching { RemoteMachines.unwrap(json) }.getOrNull() ?: return emptyList()
-        return roster.machines.map { machine ->
-            if(machine.connection!=RemoteConnection.ONLINE) machine
-            else {
-                val snapshot=roster.probes.firstOrNull {it.id==machine.id}?.snapshot
-                if(snapshot!=null && runCatching { parseSnapshot(snapshot) }.isSuccess) machine
-                else machine.copy(connection=RemoteConnection.ATTENTION)
-            }
-        }
-    }
+    fun machines(catalog:String):List<RemoteMachine> = RemoteMachines.parseCatalog(catalog).orEmpty()
 
-    fun parse(json:String):List<CoreSession> {
-        if(!json.startsWith("POCKET1\n")) return parseSnapshot(json)
-        val roster=checkNotNull(RemoteMachines.unwrap(json))
-        val local=parseSnapshot(roster.local)
-        val remote=roster.probes.flatMap { probe ->
-            if(probe.status!="ok" || probe.snapshot.isNullOrEmpty()) return@flatMap emptyList()
-            val machine=roster.machines.firstOrNull {it.id==probe.id && it.connection==RemoteConnection.ONLINE}
-                ?: return@flatMap emptyList()
-            val sessions=runCatching { parseSnapshot(probe.snapshot) }.getOrNull() ?: return@flatMap emptyList()
-            sessions.map { it.copy(address="remote:${machine.id}:${it.address}",remoteMachine=machine) }
-        }
-        return local+remote
-    }
+    fun parse(json:String):List<CoreSession> = parseSnapshot(json)
 
     internal fun snapshotSessions(json:String):List<CoreSession>? = runCatching { parseSnapshot(json) }.getOrNull()
 
@@ -417,148 +382,10 @@ internal object TuiAgents {
         }
     }
 
-    private fun remoteRoster(machineList:String):String = """
-        # Keep every snapshot in a file. Dash refuses later execs once a shell
-        # variable holds a few hundred kilobytes, which would drop the roster.
-        ${machineList} > "${'$'}pocket_list" 2>/dev/null || :
-        pocket_compact=${'$'}(tr -d '[:space:]' < "${'$'}pocket_list" 2>/dev/null || true)
-        case "${'$'}pocket_compact" in
-            \[?*\]) ;;
-            *) cat "${'$'}pocket_local"; exit 0 ;;
-        esac
-        pocket_dir=${'$'}(mktemp -d 2>/dev/null) || pocket_dir=
-        if [ -z "${'$'}pocket_dir" ]; then
-            pocket_dir="${'$'}pocket_base/.herdr-pocket.${'$'}${'$'}"
-            mkdir "${'$'}pocket_dir" 2>/dev/null || pocket_dir=
-        fi
-        if [ -z "${'$'}pocket_dir" ]; then
-            cat "${'$'}pocket_local"; exit 0
-        fi
-        mv "${'$'}pocket_local" "${'$'}pocket_dir/local" && mv "${'$'}pocket_list" "${'$'}pocket_dir/machines" || {
-            cat "${'$'}pocket_dir/local" 2>/dev/null || cat "${'$'}pocket_local" 2>/dev/null
-            exit 0
-        }
-        printf '%s\n' POCKET1
-        pocket_emit() {
-            wc -c < "${'$'}1" | tr -d '[:space:]'
-            printf '\n'
-            cat "${'$'}1"
-            printf '\n'
-        }
-        pocket_emit "${'$'}pocket_dir/local"
-        pocket_emit "${'$'}pocket_dir/machines"
-        printf '0\n'
-        exit 0
-    """.trimIndent()
-
-    /** One bounded batch of `herdr --machine <id> api snapshot`. The ids are catalog profile ids. */
-    fun probeCommand(ids:List<String>):String {
-        require(ids.size in 1..RemoteMachines.PROBE_BATCH)
-        val listed=ids.joinToString(" ") { id ->
-            require(Regex("[0-9a-f]{32}").matches(id))
-            id
-        }
-        return ShellCommand.script(cli, """
-            umask 077
-            PATH="/usr/bin:/bin${'$'}{PATH:+:${'$'}PATH}"
-            pocket_dir=${'$'}(mktemp -d) || exit 1
-            trap 'rm -rf "${'$'}pocket_dir"' EXIT
-            pocket_ids='$listed'
-            pocket_auth() {
-                pocket_msg=${'$'}(tr '[:upper:]' '[:lower:]' < "${'$'}1" 2>/dev/null || true)
-                case "${'$'}pocket_msg" in
-                    *"permission denied"*)
-                        case "${'$'}pocket_msg" in
-                            *publickey*|*keyboard-interactive*|*password*) printf '%s' auth; return ;;
-                        esac ;;
-                esac
-                case "${'$'}pocket_msg" in
-                    *"signing failed"*)
-                        case "${'$'}pocket_msg" in
-                            *sign_and_send_pubkey*|*agent*) printf '%s' auth; return ;;
-                        esac ;;
-                esac
-                printf '%s' error
-            }
-            pocket_emit() {
-                wc -c < "${'$'}1" | tr -d '[:space:]'
-                printf '\n'
-                cat "${'$'}1"
-                printf '\n'
-            }
-            for pocket_id in ${'$'}pocket_ids; do
-                (
-                    if command -v timeout >/dev/null 2>&1; then
-                        timeout 12 "${'$'}herdr_bin" --machine "${'$'}pocket_id" api snapshot >"${'$'}pocket_dir/${'$'}pocket_id.out" 2>"${'$'}pocket_dir/${'$'}pocket_id.err"
-                        pocket_code=${'$'}?
-                    else
-                        "${'$'}herdr_bin" --machine "${'$'}pocket_id" api snapshot >"${'$'}pocket_dir/${'$'}pocket_id.out" 2>"${'$'}pocket_dir/${'$'}pocket_id.err" &
-                        pocket_pid=${'$'}!
-                        pocket_waited=0
-                        while kill -0 "${'$'}pocket_pid" 2>/dev/null; do
-                            if [ "${'$'}pocket_waited" -ge 12 ]; then
-                                kill "${'$'}pocket_pid" 2>/dev/null
-                                wait "${'$'}pocket_pid" 2>/dev/null
-                                pocket_code=124
-                                break
-                            fi
-                            sleep 1
-                            pocket_waited=${'$'}((pocket_waited + 1))
-                        done
-                        if [ "${'$'}{pocket_code:-}" != 124 ]; then
-                            wait "${'$'}pocket_pid"
-                            pocket_code=${'$'}?
-                        fi
-                    fi
-                    if [ "${'$'}pocket_code" -eq 0 ] && [ -s "${'$'}pocket_dir/${'$'}pocket_id.out" ]; then
-                        printf '%s' ok > "${'$'}pocket_dir/${'$'}pocket_id.status"
-                    else
-                        pocket_auth "${'$'}pocket_dir/${'$'}pocket_id.err" > "${'$'}pocket_dir/${'$'}pocket_id.status"
-                    fi
-                ) &
-            done
-            wait
-            pocket_cap=1046528
-            pocket_used=256
-            pocket_keep=
-            pocket_kept=0
-            for pocket_id in ${'$'}pocket_ids; do
-                pocket_status=${'$'}(cat "${'$'}pocket_dir/${'$'}pocket_id.status" 2>/dev/null || printf '%s' error)
-                case "${'$'}pocket_status" in
-                    ok|auth|error) ;;
-                    *) pocket_status=error ;;
-                esac
-                if [ "${'$'}pocket_status" = ok ]; then
-                    pocket_size=${'$'}(wc -c < "${'$'}pocket_dir/${'$'}pocket_id.out" | tr -d '[:space:]')
-                    if [ "${'$'}((pocket_used + pocket_size + 96))" -gt "${'$'}pocket_cap" ]; then
-                        pocket_status=omit
-                        pocket_size=0
-                    fi
-                else
-                    pocket_size=0
-                fi
-                if [ "${'$'}((pocket_used + pocket_size + 96))" -gt "${'$'}pocket_cap" ]; then
-                    continue
-                fi
-                pocket_used=${'$'}((pocket_used + pocket_size + 96))
-                printf '%s\n' "${'$'}pocket_status" > "${'$'}pocket_dir/${'$'}pocket_id.keep"
-                pocket_keep="${'$'}pocket_keep ${'$'}pocket_id"
-                pocket_kept=${'$'}((pocket_kept + 1))
-            done
-            printf '%s\n' POCKET2
-            printf '%s\n' "${'$'}pocket_kept"
-            for pocket_id in ${'$'}pocket_keep; do
-                pocket_status=${'$'}(cat "${'$'}pocket_dir/${'$'}pocket_id.keep")
-                printf '%s\n' "${'$'}pocket_id"
-                printf '%s\n' "${'$'}pocket_status"
-                if [ "${'$'}pocket_status" = ok ]; then
-                    pocket_emit "${'$'}pocket_dir/${'$'}pocket_id.out"
-                else
-                    printf '0\n\n'
-                fi
-            done
-            exit 0
-        """.trimIndent())
+    /** One saved machine probe: `herdr --machine <id> api snapshot`. The id is a catalog profile id. */
+    fun probeCommand(id:String):RemoteCommand {
+        require(Regex("[0-9a-f]{32}").matches(id))
+        return resolve(listOf("--machine",id,"api","snapshot"),null)
     }
 
     private fun sessionSelector(session:String?):String? {
@@ -566,8 +393,9 @@ internal object TuiAgents {
         return session
     }
 
-    internal fun resolve(argv:List<String>,session:String?,check:String?=null):String =
-        ShellCommand.exec(cli,argv,sessionSelector(session),check)
+    internal fun resolve(
+        argv:List<String>,session:String?,check:String?=null,viaStdin:Boolean=true,
+    ):RemoteCommand = ShellCommand.exec(cli,argv,sessionSelector(session),check,viaStdin)
 }
 
 /** Workspace headers use the verified Herdr ID, never the display label or unassigned group. */

@@ -22,7 +22,7 @@ fun main() {
             true
         }
         // Explicit review opens a separate unauthenticated probe, never a fallback login.
-        checkNotNull(ssh.connect(base, byteArrayOf(), null, "true"))
+        checkNotNull(ssh.connect(base, byteArrayOf(), null, RemoteCommand.raw("true")))
         val review=event() as SshSession.Event.RejectedHostKey
         check(review.expected==null && review.actual==pin)
         val offer=checkNotNull(trust.replacementOffer(endpoint,review.actual,1))
@@ -154,7 +154,7 @@ fun main() {
         check((event() as SshSession.Event.OperationFailed).id == failureId)
         check(ssh.send("after failure".toByteArray()))
         expectText("old after failure")
-        fun rpc(command:String):String {
+        fun rpc(command:RemoteCommand):String {
             val id=checkNotNull(ssh.listOnTransport(command))
             val reply=event() as SshSession.Event.OperationList
             check(reply.id==id && reply.exitStatus==0)
@@ -407,7 +407,7 @@ fun main() {
         awaitReady("resumed last target")
         check(ssh.send("exit resumed".toByteArray()))
         check(event() == SshSession.Event.Closed(0))
-        val idle = checkNotNull(ssh.connect(config, File("local-client").readBytes(), passphrase(), "unused",
+        val idle = checkNotNull(ssh.connect(config, File("local-client").readBytes(), passphrase(), RemoteCommand.raw("unused"),
             pty = false, transportOnly = true))
         check(event() == SshSession.Event.TransportReady)
         check(ssh.hasIdleTransport() && ssh.terminalIdentity() == null)

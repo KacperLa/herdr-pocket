@@ -45,17 +45,17 @@ class SshSessionTest {
             server.soTimeout = 4_000
             SshSession { _, event -> events.add(event) }.use { ssh ->
                 val config = SshConfig(server.inetAddress.hostAddress!!, server.localPort, "test-user", null)
-                val first = checkNotNull(ssh.connect(config, byteArrayOf(), null, "exit"))
+                val first = checkNotNull(ssh.connect(config, byteArrayOf(), null, RemoteCommand.raw("exit")))
                 server.accept().use { socket ->
                     socket.soTimeout = 4_000
                     val input = socket.getInputStream().bufferedReader()
                     assertTrue(input.readLine().startsWith("SSH-2.0-"))
-                    assertNull(ssh.connect(config, byteArrayOf(), null, "exit"))
+                    assertNull(ssh.connect(config, byteArrayOf(), null, RemoteCommand.raw("exit")))
                     ssh.disconnect()
                     assertFalse(ssh.isCurrent(first))
                     assertNull(input.readLine())
                 }
-                val second = checkNotNull(ssh.connect(config, byteArrayOf(), null, "exit"))
+                val second = checkNotNull(ssh.connect(config, byteArrayOf(), null, RemoteCommand.raw("exit")))
                 assertNotEquals(first, second)
                 server.accept().use { socket ->
                     socket.soTimeout = 4_000

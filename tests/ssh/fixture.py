@@ -6,7 +6,7 @@ pin = 'SHA256:' + base64.b64encode(hashlib.sha256(host.asbytes()).digest()).deco
 LIST_SUFFIX = """exec "$hc_bin" 'ls' '--json'"""
 SECOND_SUFFIX = """exec "$hc_bin" 'attach' '--' 'box/t4'"""
 FAIL_SUFFIX = """exec "$hc_bin" 'attach' '--' 'box/bad'"""
-TUI_LIST_SUFFIX = "herdr_tui_roster"
+TUI_LIST_SUFFIX = """exec "$herdr_bin" '--session' 'office' 'api' 'snapshot'"""
 TUI_BUSY_SUFFIX = """exec "$herdr_bin" '--session' 'office' 'terminal' 'attach' 'term_busy'"""
 TUI_FAST_SUFFIX = """exec "$herdr_bin" '--session' 'office' 'terminal' 'attach' 'term_fast'"""
 TUI_GET_EXISTING = """exec "$herdr_bin" '--session' 'office' 'pane' 'get' 'w1:p1'"""
@@ -16,28 +16,60 @@ TUI_CREATE_TAB = """exec "$herdr_bin" '--session' 'office' 'tab' 'create' '--wor
 TUI_GET_NEW = """exec "$herdr_bin" '--session' 'office' 'pane' 'get' 'w1:p2'"""
 CORE_CREATE_SHELL = """exec "$hc_bin" 'run' '--bg' '--json' '--no-parent' '--name' 'shell-fixture'"""
 ATTACH_SUFFIX = """exec "$hc_bin" 'attach' '--' 'box/t3'"""
+CORE_ATTACH = {
+    ATTACH_SUFFIX: 'box/t3',
+    SECOND_SUFFIX: 'box/t4',
+    FAIL_SUFFIX: 'box/bad',
+}
+CORE_ATTACH_EXEC = """exec "$hc_bin" 'attach' '--' "$pocket_addr\""""
+CORE_ATTACH_PREFIX = "pocket_addr=$(printf '%b' '"
+
+def core_attach_address(script_lines):
+    for line in script_lines:
+        if line.startswith(CORE_ATTACH_PREFIX) and line.endswith("')"):
+            octal = line[len(CORE_ATTACH_PREFIX):-2]
+            return ''.join(chr(int(octal[index + 2:index + 5], 8))
+                for index in range(0, len(octal), 5))
+    return None
 
 def assert_resolved_command(events, suffix):
-    commands = [entry[1] for entry in events if entry[0] == 'exec']
+    commands = [entry for entry in events if entry[0] == 'exec']
     assert len(commands) == 1, commands
-    args = shlex.split(commands[0], posix=True)
-    assert len(args) == 3 and args[:2] == ['/bin/sh', '-c'], args
-    script_lines = args[2].rstrip().splitlines()
+    entry = commands[0]
+    command = entry[1]
+    args = shlex.split(command, posix=True)
+    if args == ['/bin/sh', '-s']:
+        assert len(entry) == 3, entry
+        script_lines = entry[2].rstrip().splitlines()
+    else:
+        assert len(args) == 3 and args[:2] == ['/bin/sh', '-c'], args
+        script_lines = args[2].rstrip().splitlines()
     assert len(script_lines)>1
     if suffix==TUI_LIST_SUFFIX:
-        calls=[line for line in script_lines if '"$herdr_bin"' in line]
-        assert len(calls)==5, calls
-        for line, cli in zip(calls, ('api snapshot','agent list','pane list','tab list','workspace list')):
-            quoted_cli=" ".join("'%s'" % part for part in cli.split())
-            assert ('"$herdr_bin" ' + "'--session' 'office' " + quoted_cli) in " ".join(line.split()), calls
+        assert script_lines[-1]==suffix, script_lines
     elif suffix in (TUI_BUSY_SUFFIX, TUI_FAST_SUFFIX):
         # The version floor must run in this same shell, before Herdr can start.
         joined=" ".join(" ".join(line.split()) for line in script_lines)
         assert '"$herdr_bin" --version' in joined, script_lines
         assert 'HERDR_POCKET_UNSUPPORTED_DIRECT_ATTACH' in joined, script_lines
         assert script_lines[-1]==suffix, script_lines
+    elif suffix in CORE_ATTACH:
+        assert core_attach_address(script_lines) == CORE_ATTACH[suffix], script_lines
+        assert script_lines[-1] == CORE_ATTACH_EXEC, script_lines
     else:
         assert script_lines[-1]==suffix, script_lines
+
+def read_payload(channel, request):
+    if request[1] != '/bin/sh -s':
+        return
+    channel.settimeout(7)
+    payload = b''
+    while True:
+        data = channel.recv(65536)
+        if not data:
+            break
+        payload += data
+    request.append(payload.decode())
 
 class Server(paramiko.ServerInterface):
     def __init__(self):
@@ -68,7 +100,10 @@ class Server(paramiko.ServerInterface):
         self.channel_commands[channel.chanid] = request
         self.channel_events.setdefault(channel.chanid, threading.Event()).set()
         self.exec.set()
-        return not shlex.split(request[1])[2].rstrip().endswith(FAIL_SUFFIX)
+        args = shlex.split(request[1])
+        if len(args) != 3 or args[:2] != ['/bin/sh', '-c']:
+            return True
+        return core_attach_address(args[2].rstrip().splitlines()) != CORE_ATTACH[FAIL_SUFFIX]
     def check_channel_window_change_request(self, channel, width, height, width_px, height_px):
         self.events.append(['size', width, height, width_px, height_px])
         self.channel_resizes.setdefault(channel.chanid, []).append((width, height, width_px, height_px))
@@ -78,7 +113,9 @@ def expect_channel(t, s, suffix):
     channel = t.accept(7)
     assert channel is not None
     assert s.channel_events.setdefault(channel.chanid, threading.Event()).wait(7)
-    assert_resolved_command([s.channel_commands[channel.chanid]], suffix)
+    request = s.channel_commands[channel.chanid]
+    read_payload(channel, request)
+    assert_resolved_command([request], suffix)
     channel.settimeout(7)
     return channel
 
@@ -462,6 +499,8 @@ with socket.socket(socket.AF_INET) as listener:
             ch = t.accept(6)
             if ch is not None:
                 assert s.exec.wait(4)
+                exec_requests = [entry for entry in s.events if entry[0] == 'exec']
+                read_payload(ch, exec_requests[-1])
                 assert_resolved_command(s.events, LIST_SUFFIX if index in (2, 3, 4) else ATTACH_SUFFIX)
                 if index in (2, 3, 4):
                     ch.send(b'{"terminals":[{"address":"box/t3","name":"fixture","state":"live","agent":"bash"}],"hidden_finished":0}')
