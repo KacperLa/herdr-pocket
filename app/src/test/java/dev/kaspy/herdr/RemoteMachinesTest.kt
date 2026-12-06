@@ -109,7 +109,7 @@ class RemoteMachinesTest {
 
     @Test fun launchUsesSavedHostAndOnlyTheSelectedPane() {
         val online = sample(build, "Build", "dev@workbox", "default", RemoteConnection.ONLINE)
-        val target = "ssh://dev@[::1]:2222"
+        val target = "ssh://dev@workbox:2222"
         val named = online.copy(session = "agents", target = target)
         val address = "remote:$build:term_selected"
         val launch = remoteOpen(CoreSession(address, "Agent", "live", "Codex", null,remoteMachine = named))
@@ -122,9 +122,11 @@ class RemoteMachinesTest {
             val ssh = dir.resolve("ssh")
             val herdr = dir.resolve("herdr")
             ssh.writeText("""#!/bin/sh
-                printf '%s\n' "$@" > "${'$'}POCKET_SSH_ARGS"
-                for command do :; done
-                exec /bin/sh -c "${'$'}command"
+                while [ "$#" -gt 1 ]; do
+                    printf '%s\n' "$1"
+                    shift
+                done > "${'$'}POCKET_SSH_ARGS"
+                exec /bin/sh -c "$1"
             """.trimIndent() + "\n")
             herdr.writeText("""#!/bin/sh
                 if [ "$1" = --version ]; then echo 'herdr 0.9.5'; exit; fi
@@ -144,7 +146,7 @@ class RemoteMachinesTest {
             }
             assertEquals(listOf("--session","agents","terminal","attach","term_selected"),run(cmd))
             assertEquals(listOf("-tt","-a","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
-                "-o","ConnectTimeout=10","-o","ConnectionAttempts=1","--",target), argsFile.readLines().dropLast(1))
+                "-o","ConnectTimeout=10","-o","ConnectionAttempts=1","--",target), argsFile.readLines())
             assertEquals(listOf("--session","default","terminal","attach","term_other"),
                 run(TuiAgents.remotePaneAttachCommand(online,"remote:$build:term_other")))
         } finally { dir.deleteRecursively() }
