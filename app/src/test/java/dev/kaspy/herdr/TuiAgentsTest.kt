@@ -499,6 +499,20 @@ class TuiAgentsTest {
         assertFalse(target.isAvailable(profile,false,"","home"))
     }
 
+    @Test fun classifiesARefusedAttachByExitStatusWhenThePtyDropsTheMarker() {
+        // A PTY can merge the gate's stderr marker into stdout, leaving stderr empty.
+        assertTrue(TuiAgents.attachFailure(ByteArray(0),TuiAgents.UNSUPPORTED_ATTACH_EXIT)
+            .orEmpty().contains("0.9.5"))
+        // A specific Herdr diagnostic still wins over the bare status.
+        assertTrue(TuiAgents.attachFailure(
+            "terminal attach failed: terminal term_abc already has an attached client".toByteArray(),
+            TuiAgents.UNSUPPORTED_ATTACH_EXIT,
+        ).orEmpty().contains("No takeover was attempted."))
+        // Ordinary failures stay unclassified.
+        assertNull(TuiAgents.attachFailure(ByteArray(0)))
+        assertNull(TuiAgents.attachFailure("Error: Not a tty".toByteArray(),1))
+    }
+
     @Test fun agentOwnershipAndUnavailableServerHaveSafeDiagnostics() {
         assertTrue(TuiAgents.attachFailure(
             "herdr: server shut down: terminal attach failed: terminal term_abc already has an attached client; retry with --takeover".toByteArray(),

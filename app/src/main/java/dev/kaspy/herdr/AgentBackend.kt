@@ -28,6 +28,15 @@ internal enum class AgentBackend(val label:String) {
 /** Read-only official Herdr JSON roster. Neither listing route starts a server or agent. */
 internal object TuiAgents {
     private val terminalId=Regex("[A-Za-z0-9][A-Za-z0-9._:-]{0,255}")
+
+    /**
+     * The attach gate's exit status (sysexits EX_CONFIG). It identifies a refused
+     * attach even when a PTY merges the gate's stderr marker into stdout.
+     */
+    const val UNSUPPORTED_ATTACH_EXIT = 78
+    private const val unsupportedAttachMessage =
+        "Pocket could not verify Herdr 0.9.5 or later on this host. Update Herdr there, or use the full TUI via Advanced options."
+
     private val cli = RemoteCli(
         variable = "herdr_bin",
         program = "herdr",
@@ -60,7 +69,7 @@ internal object TuiAgents {
         esac
         if [ "${'$'}pocket_ok" = no ]; then
             printf '%s\n' 'HERDR_POCKET_UNSUPPORTED_DIRECT_ATTACH' >&2
-            exit 78
+            exit $UNSUPPORTED_ATTACH_EXIT
         fi
     """.trimIndent()
 
@@ -356,11 +365,10 @@ internal object TuiAgents {
         else -> Status.UNKNOWN
     }
 
-    fun attachFailure(stderr:ByteArray):String? {
+    fun attachFailure(stderr:ByteArray,exitStatus:Int?=null):String? {
         val details=stderr.toString(Charsets.UTF_8).lowercase()
         return when {
-            "herdr_pocket_unsupported_direct_attach" in details ->
-                "Pocket could not verify Herdr 0.9.5 or later on this host. Update Herdr there, or use the full TUI via Advanced options."
+            "herdr_pocket_unsupported_direct_attach" in details -> unsupportedAttachMessage
             "already has an attached client" in details || "already has a controller" in details ->
                 "Another direct client controls this Herdr terminal. Disconnect it there, then retry. No takeover was attempted."
             "server_not_running" in details || "no running herdr server" in details ->
@@ -369,6 +377,8 @@ internal object TuiAgents {
                 "The Herdr TUI CLI and server versions do not match."
             "terminal attach failed:" in details && "not found" in details ->
                 "That Herdr terminal is no longer available. Refresh the agent list."
+            // A PTY merges the gate's stderr into stdout, so the marker can go missing.
+            exitStatus==UNSUPPORTED_ATTACH_EXIT -> unsupportedAttachMessage
             else -> null
         }
     }

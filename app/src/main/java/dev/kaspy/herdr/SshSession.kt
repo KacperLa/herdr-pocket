@@ -840,7 +840,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                     runCatching { old?.second?.disconnect() }
                 } else {
                     val tuiFailure=if(operation.tui) synchronized(attempt.outputOrder) {
-                        TuiAgents.attachFailure(operation.stderr.toByteArray())
+                        TuiAgents.attachFailure(operation.stderr.toByteArray(),channel.exitStatus.takeIf {it>=0})
                     } else null
                     val detail = tuiFailure ?: if(operation.tui && channel.isConnected &&
                         !operation.overflow && !operation.frameReady

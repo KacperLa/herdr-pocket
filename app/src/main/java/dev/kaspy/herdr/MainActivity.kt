@@ -2477,7 +2477,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             is SshSession.Event.Closed -> {
                 if(!listing) suspendCurrentTerminal()
                 val attachError=if(!listing && resume?.backend==AgentBackend.TUI)
-                    TuiAgents.attachFailure(listErrors.toByteArray()) else null
+                    TuiAgents.attachFailure(listErrors.toByteArray(),event.exitStatus) else null
                 val closingBackend=listedBackend
                 reconnectOffered=event.exitStatus!=0
                 clearPendingSave();clearResume();rememberCandidate=null;busy=false
