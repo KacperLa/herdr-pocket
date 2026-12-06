@@ -5,6 +5,7 @@ from pathlib import Path
 import select
 import shlex
 import socket
+import subprocess
 import threading
 import time
 import paramiko
@@ -27,6 +28,7 @@ def listen():
 
 relay_listener, destination_listener = listen(), listen()
 destination_port = destination_listener.getsockname()[1]
+Path("ssh-config").write_text(f"Host jetson-agx\n    HostName 127.0.0.1\n    User fixture\n    Port {destination_port}\n")
 
 class Server(paramiko.ServerInterface):
     def __init__(self, relay):
@@ -86,6 +88,16 @@ def serve_channel(channel, server):
                         (dest if source is channel else channel).sendall(data)
             return
         if server.relay:
+            if command == b"/bin/sh -s":
+                payload = bytearray()
+                while data := channel.recv(4096):
+                    payload.extend(data)
+                assert payload == b"LC_ALL=C exec ssh -G -T -- 'jetson-agx'\n", payload
+                output = subprocess.run(["ssh", "-F", "ssh-config", "-G", "-T", "--", "jetson-agx"],
+                                        check=True, capture_output=True, timeout=5)
+                channel.sendall(output.stdout)
+                channel.send_exit_status(0)
+                return
             assert command == b"local-fixture", command
             channel.sendall(b"local ready")
         else:

@@ -1236,11 +1236,48 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         chooseAgent(row)
     }
 
-    private fun jumpAttachFor(row:CoreSession,command:RemoteCommand):JumpAttach? {
-        val relayUser=resume?.config?.user ?: coldRosterLease()?.config?.user ?: return null
-        val destination=jumpDestination(row.remoteMachine?.target ?: return null,relayUser) ?: return null
-        val endpoint=HostEndpoint.parse(destination.host,destination.port.toString()) ?: return null
-        return JumpAttach(command,destination.copy(expectedPin=hostTrust.pin(endpoint)))
+    private fun resolveJumpAttach(row:CoreSession,command:RemoteCommand) {
+        val relayUser=if(showSessionPicker) coldRosterLease()?.config?.user else resume?.config?.user
+        val machine=row.remoteMachine
+        val lookup=if(machine!=null && relayUser!=null) jumpLookupCommand(machine.target,relayUser) else null
+        if(lookup==null) {
+            switchMessage="The saved machine target is not a supported SSH address."
+            return
+        }
+        cancelRemoteProbes()
+        releaseRosterRead()
+        rosterLoad.cancelCatalog()
+        val operation=ssh.listOnTransport(lookup,deadlineMs=8_000)
+        if(operation==null) {
+            switchMessage="The SSH connection is busy. Try again."
+            pumpRemoteProbes()
+            return
+        }
+        switchMessage="Resolving ${machine?.label ?: row.name}…"
+        val connection=generation
+        beginSwitch(operation) { result ->
+            if(generation!=connection || !showAgentSwitcher) return@beginSwitch
+            val current=switchSessions.firstOrNull {it.address==row.address && it.state=="live" &&
+                it.remoteMachine?.target==machine?.target && it.remoteMachine?.session==machine?.session}
+            if(current==null) {
+                switchMessage="The saved machine changed. Refresh and try again."
+                pumpRemoteProbes()
+                return@beginSwitch
+            }
+            val listed=(result as? SshOperationResult.Listed)?.event
+            val resolved=if(listed?.exitStatus==0) parseJumpLookup(listed.stdout.toString(Charsets.UTF_8))
+                else JumpLookup.Invalid
+            if(resolved is JumpLookup.Destination) {
+                val config=resolved.config
+                val endpoint=checkNotNull(HostEndpoint.parse(config.host,config.port.toString()))
+                startTerminalSwitch(current,jump=JumpAttach(command,config.copy(expectedPin=hostTrust.pin(endpoint))))
+            } else {
+                switchMessage=if(resolved==JumpLookup.RequiresProxy)
+                    "This saved alias requires another SSH proxy on the first host. Use a directly reachable target."
+                else "Could not resolve the saved SSH target on the first host. Check its SSH configuration."
+                pumpRemoteProbes()
+            }
+        }
     }
 
     private fun finishAttachFailure(operation:Long,result:SshOperationResult.Failed) {
@@ -1808,12 +1845,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                         AgentSelection.SWITCH -> Unit
                     }
                 } else if(session !in switchSessions || session.state!="live") return
-                val jump=jumpAttachFor(session,open.command)
-                if(jump==null) {
-                    switchMessage="The saved machine needs a reachable SSH hostname and username. Use user@host or ssh://user@host:port."
-                    return
-                }
-                startTerminalSwitch(session,jump=jump)
+                resolveJumpAttach(session,open.command)
                 return
             }
             null -> Unit

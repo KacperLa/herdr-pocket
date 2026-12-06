@@ -130,6 +130,20 @@ class RemoteMachinesTest {
             assertNull(unsafe,jumpDestination(unsafe,"relay"))
     }
 
+    @Test fun jumpUsesOnlyTheEndpointResolvedByTheFirstHost() {
+        val cmd=checkNotNull(jumpLookupCommand("jetson-agx","relay"))
+        assertEquals("/bin/sh -s",cmd.command)
+        assertEquals("LC_ALL=C exec ssh -G -T -- 'jetson-agx'\n",cmd.stdin?.toString(Charsets.UTF_8))
+        val effective="host jetson-agx\nhostname 192.0.2.12\nuser jetson\nport 2222\nidentityfile /home/relay/.ssh/other"
+        assertEquals(JumpLookup.Destination(SshConfig("192.0.2.12",2222,"jetson",null)),parseJumpLookup(effective))
+        assertEquals(JumpLookup.Invalid,parseJumpLookup(effective+"\nport 22"))
+        assertEquals(JumpLookup.Invalid,parseJumpLookup(effective.replace("hostname 192.0.2.12","hostname host;cmd")))
+        assertEquals(JumpLookup.RequiresProxy,parseJumpLookup(effective+"\nproxyjump other"))
+        assertEquals(JumpLookup.RequiresProxy,parseJumpLookup(effective+"\nproxycommand ssh other"))
+        assertNull(jumpLookupCommand("-oProxyCommand=id","relay"))
+        assertNull(jumpLookupCommand("host;id","relay"))
+    }
+
     @Test fun rememberedSnapshotStaysVisibleWithAgeWhileTheMachineIsUnreachable() {
         val now = 1_700_000_000_000L
         val catalog = listOf(sample(build, "Build", "dev@workbox", "default", RemoteConnection.UNCHECKED))

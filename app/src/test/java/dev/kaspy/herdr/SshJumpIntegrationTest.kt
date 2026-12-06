@@ -15,7 +15,6 @@ class SshJumpIntegrationTest {
         val root=File(checkNotNull(dir))
         val (relayPort,relayPin,destPort,destPin)=root.resolve("jump-info").readLines()
         val relay=SshConfig("127.0.0.1",relayPort.toInt(),"fixture",relayPin)
-        val dest=SshConfig("127.0.0.1",destPort.toInt(),"untrusted",null)
         val key=root.resolve("client").readBytes()
         val events=LinkedBlockingQueue<SshSession.Event>()
         fun event()=checkNotNull(events.poll(12,TimeUnit.SECONDS)) {"SSH fixture did not return an event"}
@@ -35,6 +34,14 @@ class SshJumpIntegrationTest {
                 awaitText("local ready")
                 val live=checkNotNull(ssh.terminalIdentity())
                 val pane=TuiAgents.attachCommand("term_selected","default")
+                val lookup=checkNotNull(ssh.listOnTransport(checkNotNull(jumpLookupCommand("jetson-agx","fixture"))))
+                val listed=event() as SshSession.Event.OperationList
+                assertEquals(lookup,listed.id)
+                assertEquals(0,listed.exitStatus)
+                val actual=(parseJumpLookup(listed.stdout.toString(Charsets.UTF_8)) as JumpLookup.Destination).config
+                assertEquals(SshConfig("127.0.0.1",destPort.toInt(),"fixture",null),actual)
+                val dest=actual.copy(user="untrusted")
+
 
                 for(pin in listOf(null,sshSha256Fingerprint(byteArrayOf(1,2,3)))) {
                     val id=checkNotNull(ssh.switchJumpPty(pane,80,24,dest.copy(expectedPin=pin),key,null))
@@ -58,7 +65,7 @@ class SshJumpIntegrationTest {
                 assertTrue(ssh.send("local still active".toByteArray()))
                 awaitText("local still active")
 
-                val accepted=checkNotNull(ssh.switchJumpPty(pane,90,30,dest.copy(user="fixture",expectedPin=destPin),key,null))
+                val accepted=checkNotNull(ssh.switchJumpPty(pane,90,30,actual.copy(expectedPin=destPin),key,null))
                 assertEquals(SshSession.Event.OperationSwitched(accepted),event())
                 awaitText("destination ready")
                 assertNotSame(live,ssh.terminalIdentity())
