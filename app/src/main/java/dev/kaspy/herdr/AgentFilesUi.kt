@@ -96,46 +96,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
-internal data class AgentFileEntry(
-    val name: String,
-    val isDirectory: Boolean,
-    val canOpen: Boolean = true,
-    val identity: SftpFileIdentity? = null,
-)
-
-internal data class AgentFilePreview(
-    val name: String,
-    val text: String,
-    val truncated: Boolean = false,
-    val initialLine: Int? = null,
-)
-
 internal data class AgentFileImagePreview(val name: String, val bitmap: Bitmap)
-internal data class AgentFileDeletePrompt(val name: String, val folder: String, val directory: Boolean)
-internal class AgentNewFolderPrompt(val folder: String)
-
-internal data class AgentFilesUiState(
-    val folder: String? = null,
-    val entries: List<AgentFileEntry> = emptyList(),
-    val preview: AgentFilePreview? = null,
-    val image: AgentFileImagePreview? = null,
-    val loading: Boolean = false,
-    val error: String? = null,
-    val canGoBack: Boolean = false,
-    val canRetry: Boolean = true,
-    val downloading: Boolean = false,
-    val downloadMessage: String? = null,
-    val unrenderableName: String? = null,
-    val uploading: Boolean = false,
-    val uploadMessage: String? = null,
-    val deletePrompt: AgentFileDeletePrompt? = null,
-    val deleting: Boolean = false,
-    val deleteMessage: String? = null,
-    val newFolderPrompt: AgentNewFolderPrompt? = null,
-    val creatingFolder: Boolean = false,
-    val folderMessage: String? = null,
-    val diff: AgentGitDiffUiState? = null,
-)
+internal data class FilesImageContent(val preview: AgentFileImagePreview) : FilesContent
 
 @Composable
 internal fun AgentActionsMenu(buttonSize: Dp, onOpenMenu: () -> Unit, enabled: Boolean = true) {
@@ -331,7 +293,7 @@ private fun AgentSettingDetail(label:Int,value:String) {
 
 @Composable
 internal fun AgentFilesExplorer(
-    state: AgentFilesUiState,
+    state: FilesMode,
     onOpenEntry: (AgentFileEntry) -> Unit,
     onBack: () -> Unit,
     onRetry: () -> Unit,
@@ -348,10 +310,26 @@ internal fun AgentFilesExplorer(
     onRetryDiff: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val diff = state.diff
-    val preview = state.preview
-    val image = state.image
-    val unrenderableName = state.unrenderableName
+    val openState = state as? FilesMode.Open ?: return
+    val view = openState.view
+    val viewing = view as? FilesView.Viewing
+    val browsing = view as? FilesView.Browsing
+    val diff = (view as? FilesView.Diff)?.state
+    val preview = (viewing?.content as? FilesContent.Text)?.preview
+    val image = (viewing?.content as? FilesImageContent)?.preview
+    val unrenderableName = (viewing?.content as? FilesContent.Unrenderable)?.name
+    val loading = view is FilesView.Loading
+    val failure = view as? FilesView.Failed
+    val error = failure?.message
+    val canRetry = failure?.canRetry ?: true
+    val downloading = viewing?.downloading == true
+    val downloadMessage = viewing?.downloadMessage
+    val deletePrompt = (browsing?.prompt as? FilesPrompt.Delete)?.prompt
+    val newFolderPrompt = (browsing?.prompt as? FilesPrompt.NewFolder)?.prompt
+    val uploading = browsing?.transfer == FilesTransfer.UPLOAD
+    val deleting = browsing?.transfer == FilesTransfer.DELETE
+    val creatingFolder = browsing?.transfer == FilesTransfer.MKDIR
+    val entries = openState.entries
     val appContext = LocalContext.current.applicationContext
     val viewerPreferences = remember(appContext) {
         FileViewerPreferences(appContext.getSharedPreferences("workspace", Context.MODE_PRIVATE))
@@ -360,7 +338,7 @@ internal fun AgentFilesExplorer(
     var lineNumbers by remember(viewerPreferences) { mutableStateOf(viewerPreferences.lineNumbers()) }
     var expandDiffAll by remember(diff?.folder, diff?.mode) { mutableIntStateOf(0) }
     var collapseDiffAll by remember(diff?.folder, diff?.mode) { mutableIntStateOf(0) }
-    val folder = state.folder
+    val folder = openState.folder
     val title = when {
         diff != null -> stringResource(R.string.agent_files_git_diff)
         preview != null -> displayFileName(preview.name)
@@ -371,9 +349,9 @@ internal fun AgentFilesExplorer(
     }
     val previewName = preview?.name ?: image?.name ?: unrenderableName
     val isDirectoryTitle = diff == null && preview == null && image == null && unrenderableName == null && folder != null
-    val canUseEntries = !state.loading && !state.uploading && !state.deleting && !state.creatingFolder &&
-        state.deletePrompt == null && state.newFolderPrompt == null
-    val showUp = isDirectoryTitle && state.canGoBack && canUseEntries && state.error == null
+    val canUseEntries = state.canAct()
+    // Going up is navigation, so it does not wait for the listing that would fill the page.
+    val showUp = isDirectoryTitle && openState.canGoBack && openState.isIdle
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val backFocus = remember { FocusRequester() }
@@ -383,7 +361,7 @@ internal fun AgentFilesExplorer(
         keyboard?.hide()
         backFocus.requestFocus()
     }
-    state.deletePrompt?.let { prompt ->
+    deletePrompt?.let { prompt ->
         val deleteLabel=if(prompt.directory) R.string.agent_files_remove_directory else R.string.agent_files_delete
         PocketDialog(
             onDismissRequest = { onCancelDelete(prompt) },
@@ -415,7 +393,7 @@ internal fun AgentFilesExplorer(
             },
         )
     }
-    state.newFolderPrompt?.let { prompt ->
+    newFolderPrompt?.let { prompt ->
         NewFilesFolderDialog(prompt, onConfirmNewFolder, onCancelNewFolder)
     }
     BackHandler(onBack = onBack)
@@ -448,12 +426,12 @@ internal fun AgentFilesExplorer(
                         }
                     }
                 }
-                previewName != null && !state.loading && state.error == null -> {
+                previewName != null && !loading && error == null -> {
                     {
                         key(folder, previewName) {
                             PreviewOptionsMenu(
                                 copyPath = AgentFiles.clipboardPath(folder, previewName),
-                                downloading = state.downloading,
+                                downloading = downloading,
                                 onDownload = onDownload,
                                 textOptions = if (preview == null) null else ({
                                     PreviewToggle(stringResource(R.string.agent_files_wrap), wrap) {
@@ -470,7 +448,8 @@ internal fun AgentFilesExplorer(
                         }
                     }
                 }
-                isDirectoryTitle && state.error == null -> {
+                // An unlisted folder offers Retry and Up only; the header slot goes to Up.
+                isDirectoryTitle && error == null && !openState.listingUnread -> {
                     { key(folder) {
                         FilesFolderOptions(
                             enabled = canUseEntries, copyPath = AgentFiles.clipboardPath(folder),
@@ -492,10 +471,10 @@ internal fun AgentFilesExplorer(
             HorizontalDivider()
             if (isDirectoryTitle) {
                 val message = when {
-                    state.creatingFolder -> stringResource(R.string.agent_files_creating_folder)
-                    state.deleting -> stringResource(R.string.agent_files_deleting)
-                    state.uploading -> stringResource(R.string.agent_files_uploading)
-                    else -> state.folderMessage ?: state.deleteMessage ?: state.uploadMessage
+                    creatingFolder -> stringResource(R.string.agent_files_creating_folder)
+                    deleting -> stringResource(R.string.agent_files_deleting)
+                    uploading -> stringResource(R.string.agent_files_uploading)
+                    else -> openState.notice
                 }
                 if (message != null) {
                     Row(
@@ -503,9 +482,9 @@ internal fun AgentFilesExplorer(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (state.uploading || state.deleting || state.creatingFolder) CircularProgressIndicator(Modifier.size(22.dp))
+                        if (uploading || deleting || creatingFolder) CircularProgressIndicator(Modifier.size(22.dp))
                         Text(message, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
-                        if (state.uploading) TextButton(onClick = onBack) {
+                        if (uploading) TextButton(onClick = onBack) {
                             Text(stringResource(R.string.agent_files_cancel_upload))
                         }
                     }
@@ -522,47 +501,52 @@ internal fun AgentFilesExplorer(
                     onRetry = onRetryDiff,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
-                state.loading -> AgentFilesStatus(
+                loading -> AgentFilesStatus(
                     message = stringResource(R.string.agent_files_loading),
                     busy = true,
                     modifier = Modifier.weight(1f),
                 )
-                state.error != null -> AgentFilesStatus(
-                    message = state.error,
-                    onRetry = onRetry.takeIf { state.canRetry },
+                error != null -> AgentFilesStatus(
+                    message = error,
+                    onRetry = onRetry.takeIf { canRetry },
                     modifier = Modifier.weight(1f),
                 )
-                preview != null -> key(state.folder, preview.name) {
+                preview != null -> key(folder, preview.name) {
                     TextFilePreview(
                         preview = preview,
                         wrap = wrap,
                         lineNumbers = lineNumbers,
-                        downloading = state.downloading,
-                        downloadMessage = state.downloadMessage,
+                        downloading = downloading,
+                        downloadMessage = downloadMessage,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
                 }
                 image != null -> key(image) {
-                    AgentImageViewer(image, state.downloading, state.downloadMessage, Modifier.weight(1f).fillMaxWidth())
+                    AgentImageViewer(image, downloading, downloadMessage, Modifier.weight(1f).fillMaxWidth())
                 }
                 unrenderableName != null -> AgentFilesStatus(
                     message = stringResource(R.string.agent_files_cannot_preview),
-                    busy = state.downloading,
-                    detail = state.downloadMessage
-                        ?: if (state.downloading) stringResource(R.string.agent_files_downloading) else null,
+                    busy = downloading,
+                    detail = downloadMessage
+                        ?: if (downloading) stringResource(R.string.agent_files_downloading) else null,
+                    modifier = Modifier.weight(1f),
+                )
+                openState.listingUnread -> AgentFilesStatus(
+                    message = stringResource(R.string.agent_files_folder_unread),
+                    onRetry = onRetry,
                     modifier = Modifier.weight(1f),
                 )
                 else -> key(folder) {
                     Column(Modifier.weight(1f).fillMaxWidth()) {
                         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                            if (state.entries.isEmpty()) item {
+                            if (entries.isEmpty()) item {
                                 Text(
                                     stringResource(R.string.agent_files_empty_folder),
                                     style = MaterialTheme.typography.bodyLarge,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                                 )
                             }
-                            items(state.entries, key = { it.name }) { entry ->
+                            items(entries, key = { it.name }) { entry ->
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Surface(
                                         onClick = { onOpenEntry(entry) },
