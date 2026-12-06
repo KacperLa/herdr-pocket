@@ -89,4 +89,25 @@ class LucidDiscoveryTest {
         assertFalse(terminal.copy(state="closed").offersLucidCard(discovery,"work"))
         assertEquals(terminal,terminal.withLucidCard(discovery,"other"))
     }
+
+    @Test fun aRemoteShellSharingPaneIdsIsNotALocalLucidCardOrANewShellCollision() {
+        val pane=TuiLocation("term-a","w1:p2","w1:t1","w1")
+        val local=CoreSession("term-a","Lucid","live","",null,tuiLocation=pane,isAgent=false)
+        val machine=RemoteMachine(
+            "0123456789abcdef0123456789abcdef","Build","dev@workbox","workbox","default",
+            true,false,RemoteConnection.ONLINE,0)
+        val remote=local.copy(address="remote:${machine.id}:term-a",name="shell",remoteMachine=machine)
+        val key=checkNotNull(lucidPaneIndex("work",pane.paneId))
+        val discovery=LucidDiscovery.Complete(indexed=mapOf(key to listOf("/indexed.sock")))
+        assertTrue(local.offersLucidCard(discovery,"work"))
+        assertFalse(remote.offersLucidCard(discovery,"work"))
+        assertEquals(remote,remote.withLucidCard(discovery,"work"))
+        assertFalse(remote.isRosterAgent(discovery,"work"))
+        val fresh=TuiLocation("term-new",pane.paneId,pane.tabId,pane.workspaceId)
+        assertTrue(conflictsWithLocalShell(local,fresh,newWorkspace=true))
+        assertFalse(conflictsWithLocalShell(remote,fresh,newWorkspace=true))
+        val otherWorkspace=TuiLocation("term-b","w1:p9","w1:t9",pane.workspaceId)
+        assertTrue(conflictsWithLocalShell(local.copy(tuiLocation=otherWorkspace),fresh,newWorkspace=true))
+        assertFalse(conflictsWithLocalShell(local.copy(tuiLocation=otherWorkspace),fresh,newWorkspace=false))
+    }
 }

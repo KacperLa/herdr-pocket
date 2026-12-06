@@ -52,14 +52,23 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
 
     private data class Size(val columns: Int, val rows: Int, val px: Int, val py: Int)
 
-    private class Operation(val id: Long, val switchSize: Size?, val tui:Boolean) {
+    private class Operation(val id: Long, val switchSize: Size?, val tui:Boolean, val remote:Boolean) {
         @Volatile var canceled = false
         @Volatile var overflow = false
-        private val tuiFrame = if (tui) TuiAttachFrame() else null
+        private val tuiFrame = if (tui && !remote) TuiAttachFrame() else null
+        private val remoteReady = if (remote) RemoteLaunchReady() else null
         @Volatile var frameReady = false
             private set
-        fun observeOutput(bytes: ByteArray, offset: Int, count: Int) {
-            if (!frameReady && tuiFrame?.observe(bytes,offset,count)==true) frameReady = true
+        @Volatile var authentication = false
+            private set
+        fun observeOutput(bytes: ByteArray, offset: Int, count: Int, stderr: Boolean = false) {
+            val ready = remoteReady
+            if (ready != null) {
+                if (ready.observe(bytes, offset, count, stderr)) frameReady = true
+                if (ready.authentication) authentication = true
+            } else if (!stderr && !frameReady && tuiFrame?.observe(bytes, offset, count) == true) {
+                frameReady = true
+            }
         }
         val stdout = ByteArrayOutputStream()
         val stderr = ByteArrayOutputStream()
@@ -664,18 +673,24 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
     fun listOnTransport(command: String): Long? = startOperation(command, null)
 
     /** Stage a new PTY; the current PTY remains active until the replacement commits. */
-    fun switchPty(command: String, columns: Int = 80, rows: Int = 24, tui:Boolean=false): Long? =
-        startOperation(command, size(columns, rows, 0, 0), tui)
+    fun switchPty(command: String, columns: Int = 80, rows: Int = 24, tui:Boolean=false, remote:Boolean=false): Long? =
+        startOperation(command, size(columns, rows, 0, 0), tui, remote)
 
-    /** Cancel only the pending operation, not the authenticated transport or current PTY. */
+    /**
+     * Cancel only the pending operation, not the authenticated transport or current PTY.
+     * The slot is released immediately so the next command can start while the canceled
+     * channel disconnects. The running command notices the cancel and does not deliver a result.
+     */
     fun cancelOperation(id: Long): Boolean = synchronized(lock) {
-        val operation = active?.operation ?: return@synchronized false
+        val attempt = active ?: return@synchronized false
+        val operation = attempt.operation ?: return@synchronized false
         if (operation.id != id || operation.canceled) return@synchronized false
         operation.canceled = true
+        if (attempt.operation === operation) attempt.operation = null
         true
     }
 
-    private fun startOperation(command: String, switchSize: Size?, tui:Boolean=false): Long? {
+    private fun startOperation(command: String, switchSize: Size?, tui:Boolean=false, remote:Boolean=false): Long? {
         require(command.isNotBlank() && '\u0000' !in command) { "A terminal command is required." }
         return synchronized(lock) {
             val attempt = active ?: return@synchronized null
@@ -685,7 +700,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
             if (permanentlyClosed || !attempt.setupComplete || attempt.ending ||
                 attempt.operation != null || !session.isConnected || (!idle && !livePty)
             ) return@synchronized null
-            val operation = Operation(++nextOperation, switchSize, tui)
+            val operation = Operation(++nextOperation, switchSize, tui, remote)
             attempt.operation = operation
             operations.execute { runOperation(attempt, session, operation, command) }
             operation.id
@@ -732,17 +747,26 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
             } else {
                 // SSH exec acknowledgement and raw-mode setup do not confirm that
                 // Herdr granted this attachment. Keep the old PTY until a complete
-                // first TUI repaint arrives. Core retains its existing grace period.
-                val waitMs = if(operation.tui) TUI_ATTACH_READY_TIMEOUT_MS else SWITCH_GRACE_MS
+                // first TUI repaint arrives. A remote launch waits for that same
+                // frame, or for an SSH sign-in prompt, and never uses the short
+                // Core grace period. Core itself keeps that grace period.
+                val waitForFrame = operation.tui || operation.remote
+                val waitMs = when {
+                    operation.remote -> REMOTE_TUI_READY_TIMEOUT_MS
+                    operation.tui -> TUI_ATTACH_READY_TIMEOUT_MS
+                    else -> SWITCH_GRACE_MS
+                }
                 val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMs)
                 while (operationActive(attempt, operation) && channel.isConnected &&
-                    !operation.overflow && !(operation.tui && operation.frameReady) &&
+                    !operation.overflow && !operation.authentication &&
+                    !(waitForFrame && operation.frameReady) &&
                     System.nanoTime() < end) Thread.sleep(15)
                 val old = synchronized(attempt.outputOrder) {
                     val previous = synchronized(lock) {
+                        val blocked = operation.authentication || (waitForFrame && !operation.frameReady)
                         if (active !== attempt || attempt.ending || attempt.operation !== operation ||
                             operation.canceled || !session.isConnected || !channel.isConnected || operation.overflow ||
-                            (operation.tui && !operation.frameReady)
+                            blocked
                         ) null else {
                             val previous = attempt.channel
                             if (previous == null) attempt.desiredSize = switchSize
@@ -765,10 +789,18 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                     if (attempt.desiredSize != switchSize) resizePending(attempt)
                     runCatching { old?.disconnect() }
                 } else {
-                    val tuiFailure=if(operation.tui) synchronized(attempt.outputOrder) {
+                    val remoteFailure = when {
+                        operation.authentication ->
+                            "That machine asked for SSH authentication. Sign in from the Herdr terminal, then refresh."
+                        operation.remote && channel.isConnected && !operation.overflow && !operation.frameReady ->
+                            "The remote Herdr session did not appear in time."
+                        operation.remote -> "Could not open the remote Herdr session."
+                        else -> null
+                    }
+                    val tuiFailure=if(operation.tui && remoteFailure==null) synchronized(attempt.outputOrder) {
                         TuiAgents.attachFailure(operation.stderr.toByteArray())
                     } else null
-                    val detail = tuiFailure ?: if(operation.tui && channel.isConnected &&
+                    val detail = remoteFailure ?: tuiFailure ?: if(operation.tui && channel.isConnected &&
                         !operation.overflow && !operation.frameReady
                     ) "Herdr did not send its first screen in time. Check the host's Herdr TUI version."
                     else "Could not attach the selected agent."
@@ -808,7 +840,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                     if (!operationActive(attempt, operation) || operation.overflow) return
                     if (operation.switchSize != null) {
                         // A remote SSH PTY can merge command diagnostics into stdout.
-                        if (operation.tui && operation.stderr.size()<NON_PTY_STDERR_LIMIT)
+                        if ((operation.tui || operation.remote) && operation.stderr.size()<NON_PTY_STDERR_LIMIT)
                             operation.stderr.write(bytes, offset, minOf(count, NON_PTY_STDERR_LIMIT-operation.stderr.size()))
                         if (count > NON_PTY_STDOUT_LIMIT - operation.pendingBytes) {
                             operation.overflow = true
@@ -816,7 +848,8 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                             val data = bytes.copyOfRange(offset, offset + count)
                             operation.pending += if (stderr) Event.ErrorOutput(data) else Event.Output(data)
                             operation.pendingBytes += count
-                            if (!stderr && operation.tui) operation.observeOutput(bytes,offset,count)
+                            if (operation.remote || (!stderr && operation.tui))
+                                operation.observeOutput(bytes, offset, count, stderr)
                         }
                     } else if (stderr) {
                         operation.stderr.write(bytes, offset, minOf(count, NON_PTY_STDERR_LIMIT - operation.stderr.size()))
@@ -1108,6 +1141,8 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
         // A stalled or incompatible TUI that never renders is not safe to
         // promote. This is only a failure deadline, not a fixed switch delay.
         const val TUI_ATTACH_READY_TIMEOUT_MS = 12_000L
+        // Nested SSH plus the remote Herdr process can outlast a direct attach.
+        const val REMOTE_TUI_READY_TIMEOUT_MS = 20_000L
         const val NON_PTY_DEADLINE_SECONDS = 30L
         const val NON_PTY_STDOUT_LIMIT = 1024 * 1024
         const val NON_PTY_STDERR_LIMIT = 8192

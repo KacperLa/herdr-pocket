@@ -123,7 +123,7 @@ internal object TuiMutations {
         TuiAgents.resolve(listOf("tab","create","--workspace",checkedId(workspaceId),"--no-focus"),session)
 
     fun workspaceChoices(json:String):List<TuiWorkspaceChoice> = runCatching {
-        val rows=HerdrEnvelope.snapshot(HerdrEnvelope.parse(json))?.optJSONArray("workspaces")
+        val rows=HerdrEnvelope.snapshot(HerdrEnvelope.parse(RemoteMachines.localSnapshot(json)))?.optJSONArray("workspaces")
             ?: return emptyList()
         require(rows.length()<=4096)
         (0 until rows.length()).mapNotNull { i ->
@@ -161,4 +161,12 @@ internal object TuiMutations {
     private fun result(json:String,type:String)=runCatching {
         HerdrEnvelope.result(HerdrEnvelope.parse(json),type)
     }.getOrNull()
+}
+
+/** A new local shell can reuse a pane, tab, or workspace id that also exists on a saved machine. */
+internal fun conflictsWithLocalShell(row:CoreSession,fresh:TuiLocation,newWorkspace:Boolean):Boolean {
+    if(row.remoteMachine!=null) return false
+    val place=row.tuiLocation
+    return row.address==fresh.terminalId || place?.paneId==fresh.paneId ||
+        (newWorkspace && place?.workspaceId==fresh.workspaceId) || place?.tabId==fresh.tabId
 }

@@ -18,6 +18,7 @@ data class CoreSession(
     val spacesPath:String?=null,
     val compactDescription:String?=description,
     val tuiAgentName:String?=null,
+    val remoteMachine:RemoteMachine?=null,
 )
 object CoreSessions {
     // Pinned to herdr-core c7517808d64f06609e4ecf0db1757005373cc3a3 CLI compact JSON.
@@ -131,7 +132,18 @@ data class RosterPlacement(
     val workspaceBranch: String?=null,
 )
 
-internal data class RosterWorkspace(val id: String, val label: String, val rows: List<CoreSession>)
+internal data class RosterWorkspace(
+    val id: String,
+    val label: String,
+    val rows: List<CoreSession>,
+    val machine: RemoteMachine?=null,
+)
+
+internal data class RosterMachineGroup(
+    val machine: RemoteMachine?,
+    val title: String,
+    val workspaces: List<RosterWorkspace>,
+)
 
 internal fun reportedSequence(value:Any?):ULong? = (value as? Number)?.toString()?.toULongOrNull()
 
@@ -151,19 +163,26 @@ internal fun priorityAgentRoster(sessions:List<CoreSession>):List<CoreSession> =
 
 internal fun spacesRoster(sessions:List<CoreSession>):List<RosterWorkspace> {
     val workspaces=sessions.asSequence().filter {it.state=="live"}.distinctBy {it.address}
-        .groupBy {it.rosterPlacement?.workspaceId.orEmpty()}
+        .groupBy { session ->
+            val workspace=session.rosterPlacement?.workspaceId.orEmpty()
+            val machine=session.remoteMachine?.id
+            if(machine==null) workspace else "remote:$machine:$workspace"
+        }
     return workspaces.entries.sortedWith(
         compareBy<Map.Entry<String,List<CoreSession>>> {entry ->
+            entry.value.firstOrNull()?.remoteMachine?.catalogIndex ?: -1
+        }.thenBy { entry ->
             entry.value.firstNotNullOfOrNull {it.rosterPlacement?.workspaceOrder} ?: Int.MAX_VALUE
         }.thenBy {it.key.isEmpty()},
     ).map { (id,sessionsInWorkspace) ->
+        val workspaceId=sessionsInWorkspace.firstOrNull()?.rosterPlacement?.workspaceId.orEmpty()
         val label=sessionsInWorkspace.firstNotNullOfOrNull {it.rosterPlacement?.workspaceLabel}
-            ?: id.ifEmpty {"Unassigned"}
+            ?: workspaceId.ifEmpty {"Unassigned"}
         val rows=sessionsInWorkspace.sortedWith(
             compareBy<CoreSession> {it.rosterPlacement?.tabOrder ?: Int.MAX_VALUE}
                 .thenBy {it.rosterPlacement?.paneOrder ?: Int.MAX_VALUE},
         )
-        RosterWorkspace(id,label,rows)
+        RosterWorkspace(id,label,rows,sessionsInWorkspace.firstOrNull()?.remoteMachine)
     }
 }
 
@@ -193,7 +212,8 @@ internal fun filteredAgentRoster(
     if(matcher.isEmpty && status==null) return agents
     return agents.filter { row ->
         (status==null || row.status.equals(status,ignoreCase=true)) &&
-            sequenceOf(row.name,row.agent,row.rosterPlacement?.workspaceLabel,row.compactDescription,row.status)
+            sequenceOf(row.name,row.agent,row.rosterPlacement?.workspaceLabel,row.compactDescription,row.status,
+                row.remoteMachine?.label,row.remoteMachine?.host,row.remoteMachine?.let { "${it.label} ${it.host}" })
                 .any(matcher::matches)
     }
 }
@@ -212,8 +232,36 @@ internal fun filteredSpacesRoster(
         val visible=group.rows.filter { row ->
             (status==null || row.isAgent && row.status.equals(status,ignoreCase=true)) &&
                 (workspaceMatch || sequenceOf(row.rosterPlacement?.tabLabel,row.spacesName,row.name,row.spacesPath,
-                    row.workingDirectory,row.agent,row.description,row.tuiLocation?.paneId,row.address).any(matcher::matches))
+                    row.workingDirectory,row.agent,row.description,row.tuiLocation?.paneId,row.address,
+                    row.remoteMachine?.label,row.remoteMachine?.host,
+                    row.remoteMachine?.let {"${it.label} ${it.host}"}).any(matcher::matches))
         }
         group.copy(rows=visible).takeIf {visible.isNotEmpty()}
+    }
+}
+
+/**
+ * Spaces sections. With no saved machines this is one untitled local group.
+ * Otherwise Local comes first, then each saved machine in catalog order,
+ * including machines that currently have no sessions.
+ */
+internal fun rosterMachineGroups(
+    sessions:List<CoreSession>,machines:List<RemoteMachine>,query:String,filter:SpaceStatusFilter,
+):List<RosterMachineGroup> {
+    val matcher=RosterQuery(query)
+    val spaces=filteredSpacesRoster(sessions,query,filter)
+    if(machines.isEmpty()) return listOf(RosterMachineGroup(null,"Local",spaces))
+    val local=spaces.filter {it.machine==null}
+    val unfiltered=matcher.isEmpty && filter==SpaceStatusFilter.ALL
+    return buildList {
+        if(local.isNotEmpty() || unfiltered) add(RosterMachineGroup(null,"Local",local))
+        for(machine in machines) {
+            val own=spaces.filter {it.machine?.id==machine.id}
+            val named=matcher.matches(machine.label) || matcher.matches(machine.host) ||
+                matcher.matches(machine.target) || matcher.matches("${machine.label} ${machine.host}")
+            if(own.isNotEmpty() || unfiltered || (filter==SpaceStatusFilter.ALL && named)) {
+                add(RosterMachineGroup(machine,machine.label,own))
+            }
+        }
     }
 }
