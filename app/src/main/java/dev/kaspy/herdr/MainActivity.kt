@@ -862,7 +862,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
 
     private fun publishSessionList(snapshot:String,catalog:String?) {
         val backend=listedBackend
-        sessions=if(backend==AgentBackend.TUI) applyRoster(snapshot,catalog) else backend.parse(snapshot)
+        sessions=if(backend==AgentBackend.TUI) applyRoster(snapshot,catalog,keepShownRemotes=catalog==null) else backend.parse(snapshot)
         if(backend!=AgentBackend.TUI) updateRosterCreation()
         listedConfig?.let {saveStartupProfile(it,backend,listedTuiSession)}
         val automatic=startupInFlight
@@ -1315,12 +1315,19 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Local sessions plus any remembered remote snapshots. The caller starts probes after publishing. */
-    private fun applyRoster(snapshot:String,catalog:String?):List<CoreSession> {
+    private fun applyRoster(snapshot:String,catalog:String?,keepShownRemotes:Boolean=false):List<CoreSession> {
         val local=TuiAgents.parse(snapshot)
         tuiRosterFresh=true
         createWorkspaceChoices=TuiMutations.workspaceChoices(snapshot)
         val machines=catalog?.let(RemoteMachines::parseCatalog)
-        if(machines==null) { clearRemoteProbes(); return local }
+        if(machines==null) {
+            // A null catalog means the machine list has not returned yet. Keep the
+            // rows already on screen instead of blanking them for that round trip.
+            if(keepShownRemotes && remoteMachines.isNotEmpty())
+                return local+switchSessions.filter { it.remoteMachine!=null }
+            clearRemoteProbes()
+            return local
+        }
         remoteProbeQueue.scopeTo(ssh.transportIdentity())
         val projected=projectRemotes(machines,emptyList(),emptySet(),remoteProbeQueue.memory,
             System.currentTimeMillis(),TuiAgents::snapshotSessions)
@@ -1432,8 +1439,30 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     internal fun refreshAgentSettings() {
         val route=agentSettingsRoute ?: return
         if(!currentAgentSettings(route) || agentSettingsLoading) return
-        beginAgentSettings(route,AgentSettingsWork.Read(),
-            route.backend.listCommand(route.session))
+        if(route.backend==AgentBackend.TUI) beginTuiSettingsSnapshot(route)
+        else beginAgentSettings(route,AgentSettingsWork.Read(),route.backend.listCommand(route.session))
+    }
+
+    private fun beginTuiSettingsSnapshot(route:AgentSettingsRoute,renamed:TuiMutations.RenameTarget?=null) {
+        if(!currentAgentSettings(route) || agentSettingsRequest!=null) return
+        cancelRemoteProbes()
+        agentSettingsNotice=null
+        agentSettingsWork=AgentSettingsWork.Read(renamed)
+        val started=rosterLoad.readSnapshot(route.session,
+            onSnapshot={ text ->
+                agentSettingsRequest=null
+                acceptAgentSettings(SshSession.Event.OperationList(0,text.toByteArray(Charsets.UTF_8),ByteArray(0),0))
+            },
+            onFailure={ failedAgentSettings() },
+            onStarted={ agentSettingsRequest=it },
+        )
+        if(!started) {
+            agentSettingsRequest=null
+            agentSettingsWork=null
+            agentSettingsNotice="The connection is busy. Try again."
+            return
+        }
+        agentSettingsLoading=true
     }
 
     internal fun dismissAgentSettings() {
@@ -1513,7 +1542,8 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             }
             is AgentSettingsWork.Rename -> {
                 if(ok && TuiMutations.confirmsTarget(response,work.location,work.kind,work.label)) {
-                    beginAgentSettings(route,AgentSettingsWork.Read(work.kind),
+                    if(route.backend==AgentBackend.TUI) beginTuiSettingsSnapshot(route,work.kind)
+                    else beginAgentSettings(route,AgentSettingsWork.Read(work.kind),
                         route.backend.listCommand(route.session))
                 } else {
                     activeAgentDetails=null
@@ -1633,6 +1663,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         if(target.backend==AgentBackend.TUI) {
             tuiRosterFresh=false
             createWorkspaceChoices=emptyList()
+            return refreshTuiRoster(target.tuiSession)
         }
         val id=ssh.listOnTransport(target.backend.listCommand(target.tuiSession))
         if(id==null) {
@@ -1650,10 +1681,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             is SshOperationResult.Listed -> {
                 val event=result.event
                 if(event.exitStatus==0) {
-                    val backend=resume?.backend ?: AgentBackend.CORE
-                    val text=event.stdout.toString(Charsets.UTF_8)
-                    if(backend==AgentBackend.TUI) startRefreshCatalog(text)
-                    else applyRosterRefresh(AgentBackend.CORE,text,null)
+                    applyRosterRefresh(AgentBackend.CORE,event.stdout.toString(Charsets.UTF_8),null)
                 } else {
                     rosterRefreshActive=false
                     pendingWatchTerminal=null
@@ -1665,21 +1693,47 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun startRefreshCatalog(snapshot:String) {
-        val id=ssh.listOnTransport(TuiAgents.catalogCommand())
-        if(id==null) { applyRosterRefresh(AgentBackend.TUI,snapshot,null); return }
-        trackOperation(id) { result ->
-            val catalog=(result as? SshOperationResult.Listed)?.event?.takeIf { it.exitStatus==0 }
-                ?.stdout?.toString(Charsets.UTF_8)
-            applyRosterRefresh(AgentBackend.TUI,snapshot,catalog)
+    private fun refreshTuiRoster(session:String?):Boolean {
+        rosterLoad.cancelCatalog()
+        val started=rosterLoad.readSnapshot(session,
+            onSnapshot={ text ->
+                applyRosterRefresh(AgentBackend.TUI,text,null)
+                if(showAgentSwitcher) rosterLoad.followCatalog { catalog ->
+                    if(showAgentSwitcher) mergeRosterCatalog(text,catalog)
+                }
+            },
+            onFailure={
+                rosterRefreshActive=false
+                pendingWatchTerminal=null
+                switchMessage="Could not read the session list. Your terminal is unchanged."
+            },
+        )
+        if(!started) {
+            switchMessage="The connection is not ready. Try again."
+            return false
+        }
+        switchMessage=""
+        rosterRefreshActive=true
+        return true
+    }
+
+    private fun mergeRosterCatalog(snapshot:String,catalog:String) {
+        cancelRemoteProbes()
+        try {
+            val merged=applyRoster(snapshot,catalog)
+            sessions=merged
+            switchSessions=merged.filter { it.state=="live" }.distinctBy { it.address }
+            pumpRemoteProbes()
+        } catch(_:Exception) {
+            switchMessage="Could not read the saved machines. Local agents are unchanged."
         }
     }
 
     private fun applyRosterRefresh(backend:AgentBackend,snapshot:String,catalog:String?) {
         try {
-            switchSessions=(if(backend==AgentBackend.TUI) applyRoster(snapshot,catalog) else backend.parse(snapshot))
-                .filter { it.state=="live" }.distinctBy { it.address }
-            if(backend==AgentBackend.TUI) pumpRemoteProbes() else updateRosterCreation()
+            switchSessions=(if(backend==AgentBackend.TUI) applyRoster(snapshot,catalog,keepShownRemotes=catalog==null)
+                else backend.parse(snapshot)).filter { it.state=="live" }.distinctBy { it.address }
+            if(backend==AgentBackend.TUI) { if(catalog!=null) pumpRemoteProbes() } else updateRosterCreation()
             // Reclassifying a pane after it starts an agent does not change its PTY.
             TuiAgents.nameForTerminal(switchSessions,activeCoreAddress)?.let {agentName=it}
             switchMessage=agentRosterNotice(switchSessions.size,backend.label,nextRosterNotice,interruptedRosterNotice)
@@ -1745,6 +1799,8 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
 
     private fun listColdRoster():Boolean {
         cancelRemoteProbes()
+        rosterLoad.cancelCatalog()
+        if(listedBackend==AgentBackend.TUI) return listColdTuiRoster()
         val id=ssh.listOnTransport(listedBackend.listCommand(listedTuiSession)) ?: return false
         trackOperation(id) { result -> when(result) {
             is SshOperationResult.Listed -> finishColdRoster(result.event)
@@ -1757,48 +1813,39 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
+    private fun listColdTuiRoster():Boolean {
+        val started=rosterLoad.readSnapshot(listedTuiSession,
+            onSnapshot={ text ->
+                listBytes.reset()
+                listBytes.write(text.toByteArray(Charsets.UTF_8))
+                publishRoster(text,null)
+                if(showSessionPicker && showAgentSwitcher) rosterLoad.followCatalog { catalog ->
+                    if(showSessionPicker && showAgentSwitcher) mergeRosterCatalog(text,catalog)
+                }
+            },
+            onFailure={ failColdRoster("Could not read ${listedBackend.label} agent data. Check the installed version.") },
+        )
+        if(!started) return false
+        busy=true
+        listing=true
+        switchMessage=""
+        return true
+    }
+
     private fun finishColdRoster(event:SshSession.Event.OperationList) {
         if(event.exitStatus==0) {
             listBytes.reset()
             listBytes.write(event.stdout)
-            val snapshot=event.stdout.toString(Charsets.UTF_8)
-            if(listedBackend==AgentBackend.TUI) startRosterCatalog(snapshot) else publishRoster(snapshot,null)
+            publishRoster(event.stdout.toString(Charsets.UTF_8),null)
             return
         }
-        if(listedBackend==AgentBackend.TUI) startLegacyRoster()
-        else failColdRoster(listedBackend.listFailure(event.exitStatus,event.stderr))
-    }
-
-    private fun startRosterCatalog(snapshot:String) {
-        val id=ssh.listOnTransport(TuiAgents.catalogCommand())
-        if(id==null) { publishRoster(snapshot,null); return }
-        trackOperation(id) { result ->
-            val catalog=(result as? SshOperationResult.Listed)?.event?.takeIf { it.exitStatus==0 }
-                ?.stdout?.toString(Charsets.UTF_8)
-            publishRoster(snapshot,catalog)
-        }
+        failColdRoster(listedBackend.listFailure(event.exitStatus,event.stderr))
     }
 
     private fun publishRoster(snapshot:String,catalog:String?) {
         busy=false; listing=false
         try { publishSessionList(snapshot,catalog) }
         catch(_:Exception) { failColdRoster("Could not read ${listedBackend.label} agent data. Check the installed version.") }
-    }
-
-    private fun startLegacyRoster() {
-        val id=ssh.listOnTransport(TuiAgents.legacyListCommand(listedTuiSession))
-        if(id==null) { failColdRoster("The connection is busy. Try again."); return }
-        trackOperation(id) { result ->
-            when(result) {
-                is SshOperationResult.Listed -> {
-                    val event=result.event
-                    if(event.exitStatus==0) { listBytes.reset(); listBytes.write(event.stdout); publishRoster(event.stdout.toString(Charsets.UTF_8),null) }
-                    else failColdRoster(listedBackend.listFailure(event.exitStatus,event.stderr))
-                }
-                is SshOperationResult.Failed -> failColdRoster(result.message)
-                is SshOperationResult.Switched -> Unit
-            }
-        }
     }
 
     private fun failColdRoster(message:String) {
@@ -1859,6 +1906,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
 
     private fun startTerminalSwitch(session:CoreSession,newlyCreated:Boolean=false,remoteCommand:RemoteCommand?=null) {
         cancelRemoteProbes()
+        rosterLoad.cancelCatalog()
         pendingRemoteLaunch=remoteCommand
         if(showSessionPicker) {attachFromColdRoster(session,newlyCreated);return}
         val target=resume ?: return
@@ -2108,6 +2156,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         switchOperation=null
         switchCandidate=null
         switchSessions=emptyList()
+        rosterLoad.cancelCatalog()
         clearRemoteProbes()
         rosterRefreshActive=false
         coreShellCreate=null
@@ -2235,6 +2284,11 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     private val sshEvents=SshEventPump()
     private val sshOperations=SshOperationRegistry()
     val ssh:SshSession = SshSession { token, event -> sshEvents.emit(token, event) }
+    private val rosterLoad by lazy { TuiRosterLoad(object : TuiCommandTransport {
+        override fun start(command: RemoteCommand) = ssh.listOnTransport(command)
+        override fun cancel(id: Long) { sshOperations.take(id); ssh.cancelOperation(id) }
+        override fun track(id: Long, handler: (SshOperationResult) -> Unit) { trackOperation(id, handler) }
+    }) }
     internal val files=AgentFilesController(ssh,sshOperations,viewModelScope,main,getApplication(),resolver,
         ::currentFilesRoute,::filesRootFor)
     init {

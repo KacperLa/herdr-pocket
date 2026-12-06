@@ -163,23 +163,29 @@ internal class AgentFilesController(
     private fun resolveRoot() {
         val route = route ?: return
         if (!current(route)) return
-        val id = ssh.listOnTransport(TuiAgents.listCommand(route.session))
-        if (id == null) {
-            fail("The connection is busy. Try again.")
-            return
-        }
-        lookup = id
-        check(operations.register(id) { result ->
-            when (result) {
-                is SshOperationResult.Listed -> acceptRoot(result.event)
-                is SshOperationResult.Failed -> {
-                    lookup = null
-                    fail("Could not look up this agent’s folder. Try again.")
-                }
-                is SshOperationResult.Switched -> Unit
-            }
-        })
         beginLoading()
+        val started = TuiRosterLoad(object : TuiCommandTransport {
+            override fun start(command: RemoteCommand) = ssh.listOnTransport(command)
+            override fun cancel(id: Long) { operations.take(id); ssh.cancelOperation(id) }
+            override fun track(id: Long, handler: (SshOperationResult) -> Unit) {
+                check(operations.register(id, handler))
+            }
+        }).readSnapshot(route.session,
+            onSnapshot = { text ->
+                lookup = null
+                acceptSnapshot(text)
+            },
+            onFailure = {
+                lookup = null
+                fail("Herdr did not report a working folder for this terminal.")
+            },
+            onStarted = { lookup = it },
+        )
+        if (!started) fail("The connection is busy. Try again.")
+    }
+
+    private fun acceptSnapshot(text: String) {
+        acceptRoot(SshSession.Event.OperationList(0, text.toByteArray(Charsets.UTF_8), ByteArray(0), 0))
     }
 
     private fun acceptRoot(event: SshSession.Event.OperationList) {
