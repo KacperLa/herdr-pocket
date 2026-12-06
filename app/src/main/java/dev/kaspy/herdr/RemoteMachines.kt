@@ -166,7 +166,6 @@ internal object RemoteMachines {
 
     private fun machinesFrom(json: String, probes: List<RemoteProbe>): List<RemoteMachine> {
         val array = runCatching { JSONArray(json) }.getOrNull() ?: return emptyList()
-        if (array.length() > 64) return emptyList()
         val seen = HashSet<String>()
         val machines = ArrayList<RemoteMachine>()
         for (i in 0 until array.length()) {
@@ -358,13 +357,26 @@ private fun sessionsFrom(snapshot: String, machine: RemoteMachine, parse: (Strin
 /** Catalog order, with visible machines moved ahead of the ones still waiting. */
 internal class RemoteProbeQueue {
     private val waiting = ArrayList<String>()
+    private val retryAlone = HashSet<String>()
+    private var transport: Any? = null
     var inflight: List<String> = emptyList()
         private set
     var memory: List<RememberedSnapshot> = emptyList()
 
+    // A terminal switch replaces the PTY, not this identity. Never reuse cached
+    // machine IDs and agents on another authenticated connection.
+    fun scopeTo(current: Any?) {
+        if (current == null || current !== transport) {
+            memory = emptyList()
+            reset(emptyList())
+        }
+        transport = current
+    }
+
     fun reset(enabledIds: List<String>, priority: List<String> = emptyList()) {
         inflight = emptyList()
         waiting.clear()
+        retryAlone.clear()
         waiting += probeQueue(enabledIds, priority)
     }
 
@@ -377,7 +389,8 @@ internal class RemoteProbeQueue {
 
     fun takeBatch(limit: Int = RemoteMachines.PROBE_BATCH): List<String> {
         if (inflight.isNotEmpty() || waiting.isEmpty()) return emptyList()
-        val batch = waiting.take(limit)
+        val batch = if (waiting.first() in retryAlone) waiting.take(1)
+            else waiting.take(limit).takeWhile { it !in retryAlone }
         repeat(batch.size) { waiting.removeAt(0) }
         inflight = batch
         return batch
@@ -389,13 +402,16 @@ internal class RemoteProbeQueue {
         inflight = emptyList()
     }
 
-    fun finishInflight() {
+    fun finishInflight(omitted: List<String> = emptyList()) {
+        val finished = inflight
         inflight = emptyList()
-    }
-
-    fun clear() {
-        waiting.clear()
-        inflight = emptyList()
-        memory = emptyList()
+        retryAlone.removeAll(finished.toSet())
+        // A batch may fill even though each snapshot fits on its own. Retry
+        // only batch omissions; an oversized singleton must not loop.
+        if (finished.size > 1) {
+            val retry = finished.filter { it in omitted }
+            retryAlone.addAll(retry)
+            waiting.addAll(retry)
+        }
     }
 }

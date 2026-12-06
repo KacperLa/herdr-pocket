@@ -1303,25 +1303,31 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     private fun updateRosterCreation(backend:AgentBackend,snapshot:String) {
         tuiRosterFresh=backend==AgentBackend.TUI
         createWorkspaceChoices=if(tuiRosterFresh) TuiMutations.workspaceChoices(snapshot) else emptyList()
-        if(!tuiRosterFresh) remoteMachines=emptyList()
+        // A raw roster has no usable catalog. Do not re-show old remote rows.
+        cancelRemoteProbes()
+        remoteProbeQueue.reset(emptyList())
+        remoteProbeQueue.memory=emptyList()
+        remoteMachines=emptyList()
     }
 
     private fun cancelRemoteProbes() {
         remoteProbeGeneration++
-        remoteProbeOp?.let { ssh.cancelOperation(it) }
+        remoteProbeOp?.let { sshOperations.take(it); ssh.cancelOperation(it) }
         remoteProbeOp=null
         remoteProbeQueue.requeueInflight()
     }
 
     private fun clearRemoteProbes() {
         cancelRemoteProbes()
-        remoteProbeQueue.clear()
+        remoteProbeQueue.reset(emptyList())
+        remoteProbeQueue.scopeTo(ssh.transportIdentity())
         remoteMachines=emptyList()
     }
 
     /** Local sessions plus any remembered remote snapshots. The caller starts probes after publishing. */
     private fun applyListedRoster(snapshot:String):List<CoreSession> {
         val roster=RemoteMachines.unwrap(snapshot) ?: return TuiAgents.parse(snapshot)
+        remoteProbeQueue.scopeTo(ssh.transportIdentity())
         val projected=projectRemotes(roster.machines,emptyList(),emptySet(),remoteProbeQueue.memory,
             System.currentTimeMillis(),TuiAgents::snapshotSessions)
         remoteMachines=projected.machines
@@ -1358,11 +1364,11 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         trackOperation(id) { result ->
             if(generation!=remoteProbeGeneration || remoteProbeOp!=id) return@trackOperation
             remoteProbeOp=null
-            remoteProbeQueue.finishInflight()
             val probes=if(result is SshOperationResult.Listed && result.event.exitStatus==0)
                 runCatching { RemoteMachines.unwrapProbes(result.event.stdout.toString(Charsets.UTF_8)) }.getOrNull()
             else null
             val received=probes ?: batch.map { RemoteProbe(it,"error",null) }
+            remoteProbeQueue.finishInflight(received.filter { it.status=="omit" }.map { it.id })
             val applied=projectRemotes(remoteMachines,received,emptySet(),remoteProbeQueue.memory,
                 System.currentTimeMillis(),TuiAgents::snapshotSessions)
             remoteMachines=applied.machines

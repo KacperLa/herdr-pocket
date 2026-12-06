@@ -236,6 +236,53 @@ class RemoteMachinesTest {
         assertNull(remoteMachineIdFromRosterKey("terminal:term"))
     }
 
+    @Test fun reopeningRosterKeepsStaleSnapshotOnlyOnTheSameTransport() {
+        val queue = RemoteProbeQueue()
+        val transport = Any()
+        val now = 1_700_000_000_000L
+        val catalog = listOf(sample(build, "Build", "dev@workbox", "default", RemoteConnection.UNCHECKED))
+        val snapshot = agentSnapshot("term_same", "w", "Remote")
+        queue.scopeTo(transport)
+        queue.memory = projectRemotes(catalog, listOf(RemoteProbe(build, "ok", snapshot)), emptySet(),
+            emptyList(), now, TuiAgents::snapshotSessions).memory
+
+        // The terminal switch clears roster/probe state but keeps its SSH transport.
+        queue.reset(emptyList())
+        queue.scopeTo(transport)
+        val reopened = projectRemotes(catalog, emptyList(), emptySet(), queue.memory,
+            now + 120_000, TuiAgents::snapshotSessions)
+        assertTrue(reopened.machines.single().stale)
+        assertEquals(listOf("remote:$build:term_same"), reopened.sessions.map { it.address })
+
+        queue.scopeTo(Any())
+        val other = projectRemotes(catalog, emptyList(), emptySet(), queue.memory,
+            now + 120_000, TuiAgents::snapshotSessions)
+        assertFalse(other.machines.single().stale)
+        assertTrue(other.sessions.isEmpty())
+    }
+
+    @Test fun omittedBatchSnapshotsRetryAloneButOversizedSingletonDoesNotLoop() {
+        val queue = RemoteProbeQueue()
+        queue.reset(listOf(build, auth, off, down))
+        assertEquals(listOf(build, auth, off, down), queue.takeBatch())
+        queue.finishInflight(listOf(auth, off))
+        assertEquals(listOf(auth), queue.takeBatch())
+        queue.requeueInflight()
+        assertEquals(listOf(auth), queue.takeBatch())
+        queue.finishInflight(listOf(auth))
+        assertEquals(listOf(off), queue.takeBatch())
+        queue.finishInflight()
+        assertTrue(queue.takeBatch().isEmpty())
+    }
+
+    @Test fun sixtyFifthMachineDoesNotHideCatalogOrLocalRoster() {
+        val ids = (0..64).map { "%032x".format(it) }
+        val machines = ids.map { machine(it, "Machine $it", "host-$it", enabled = true) }
+        val roster = frame(agentSnapshot("term_local", "w", "Local"), machines, emptyList())
+        assertEquals(ids, TuiAgents.machines(roster).map { it.id })
+        assertEquals(listOf("term_local"), TuiAgents.parse(roster).map { it.address })
+    }
+
     @Test fun oversizedRemoteSnapshotLeavesTheLocalRosterAndMarksThatMachineUnchecked() {
         val small = "11111111111111111111111111111111"
         val large = "22222222222222222222222222222222"
