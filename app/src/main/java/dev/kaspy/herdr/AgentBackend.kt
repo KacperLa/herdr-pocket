@@ -150,6 +150,8 @@ internal object TuiAgents {
         return local+remote
     }
 
+    internal fun snapshotSessions(json:String):List<CoreSession>? = runCatching { parseSnapshot(json) }.getOrNull()
+
     private fun parseSnapshot(json:String):List<CoreSession> {
         val root=HerdrEnvelope.parse(json)
         require(HerdrEnvelope.error(root)==null) {"Herdr TUI list failed"}
@@ -436,163 +438,128 @@ internal object TuiAgents {
             cat "${'$'}pocket_dir/local" 2>/dev/null || cat "${'$'}pocket_local" 2>/dev/null
             exit 0
         }
-        pocket_ids=${'$'}(awk '
-        BEGIN { RS = "\034" }
-        {
-            s = ${'$'}0
-            n = length(s)
-            depth = 0
-            str = 0
-            esc = 0
-            key = ""
-            buf = ""
-            id = ""
-            en = ""
-            token = ""
-            for (i = 1; i <= n; i++) {
-                c = substr(s, i, 1)
-                if (str) {
-                    if (esc) { esc = 0; buf = buf c; continue }
-                    if (c == "\\") { esc = 1; continue }
-                    if (c == "\"") {
-                        str = 0
-                        if (key == "") key = buf
-                        else {
-                            if (key == "id" && length(buf) == 32 && buf ~ /^[0-9a-f]+${'$'}/) id = buf
-                            key = ""
-                        }
-                        buf = ""
-                    } else buf = buf c
-                    continue
-                }
-                if (c == "\"") { str = 1; buf = ""; continue }
-                if (c == "{") {
-                    if (depth == 0) { id = ""; en = ""; token = "" }
-                    depth++
-                    continue
-                }
-                if (c == "}") {
-                    if (depth == 1 && en == "true" && length(id) == 32) print id
-                    depth--
-                    key = ""
-                    token = ""
-                    continue
-                }
-                if (c == ":") { token = ""; continue }
-                if (c == "," || c == " " || c == "\t" || c == "\n" || c == "\r") {
-                    if (key == "enabled" && token != "") { en = token; token = "" }
-                    if (c == ",") key = ""
-                    continue
-                }
-                if (key == "enabled") token = token c
-            }
-        }' "${'$'}pocket_dir/machines")
-        pocket_auth() {
-            pocket_msg=${'$'}(tr '[:upper:]' '[:lower:]' < "${'$'}1" 2>/dev/null || true)
-            case "${'$'}pocket_msg" in
-                *"permission denied"*)
-                    case "${'$'}pocket_msg" in
-                        *publickey*|*keyboard-interactive*|*password*) printf '%s' auth; return ;;
-                    esac ;;
-            esac
-            case "${'$'}pocket_msg" in
-                *"signing failed"*)
-                    case "${'$'}pocket_msg" in
-                        *sign_and_send_pubkey*|*agent*) printf '%s' auth; return ;;
-                    esac ;;
-            esac
-            printf '%s' error
-        }
+        printf '%s\n' POCKET1
         pocket_emit() {
             wc -c < "${'$'}1" | tr -d '[:space:]'
             printf '\n'
             cat "${'$'}1"
             printf '\n'
         }
-        pocket_n=0
-        for pocket_id in ${'$'}pocket_ids; do
-            if [ "${'$'}pocket_n" -ge 8 ]; then break; fi
-            pocket_n=${'$'}((pocket_n + 1))
-            (
-                if command -v timeout >/dev/null 2>&1; then
-                    timeout 12 "${'$'}herdr_bin" --machine "${'$'}pocket_id" api snapshot >"${'$'}pocket_dir/${'$'}pocket_id.out" 2>"${'$'}pocket_dir/${'$'}pocket_id.err"
-                    pocket_code=${'$'}?
-                else
-                    "${'$'}herdr_bin" --machine "${'$'}pocket_id" api snapshot >"${'$'}pocket_dir/${'$'}pocket_id.out" 2>"${'$'}pocket_dir/${'$'}pocket_id.err" &
-                    pocket_pid=${'$'}!
-                    pocket_waited=0
-                    while kill -0 "${'$'}pocket_pid" 2>/dev/null; do
-                        if [ "${'$'}pocket_waited" -ge 12 ]; then
-                            kill "${'$'}pocket_pid" 2>/dev/null
-                            wait "${'$'}pocket_pid" 2>/dev/null
-                            pocket_code=124
-                            break
-                        fi
-                        sleep 1
-                        pocket_waited=${'$'}((pocket_waited + 1))
-                    done
-                    if [ "${'$'}{pocket_code:-}" != 124 ]; then
-                        wait "${'$'}pocket_pid"
-                        pocket_code=${'$'}?
-                    fi
-                fi
-                if [ "${'$'}pocket_code" -eq 0 ] && [ -s "${'$'}pocket_dir/${'$'}pocket_id.out" ]; then
-                    printf '%s' ok > "${'$'}pocket_dir/${'$'}pocket_id.status"
-                else
-                    pocket_auth "${'$'}pocket_dir/${'$'}pocket_id.err" > "${'$'}pocket_dir/${'$'}pocket_id.status"
-                fi
-            ) &
-        done
-        wait
-        # Stay under the 1 MiB non-PTY cap. A snapshot that does not fit is omitted,
-        # so that machine is unchecked and the local roster still parses.
-        pocket_cap=1046528
-        pocket_used=${'$'}(( $(wc -c < "${'$'}pocket_dir/local" | tr -d '[:space:]') + $(wc -c < "${'$'}pocket_dir/machines" | tr -d '[:space:]') + 512 ))
-        if [ "${'$'}pocket_used" -gt "${'$'}pocket_cap" ]; then
-            cat "${'$'}pocket_dir/local"
-            exit 0
-        fi
-        pocket_keep=
-        pocket_kept=0
-        pocket_seen=0
-        for pocket_id in ${'$'}pocket_ids; do
-            if [ "${'$'}pocket_seen" -ge 8 ]; then break; fi
-            pocket_seen=${'$'}((pocket_seen + 1))
-            pocket_status=${'$'}(cat "${'$'}pocket_dir/${'$'}pocket_id.status" 2>/dev/null || printf '%s' error)
-            case "${'$'}pocket_status" in
-                ok|auth|error) ;;
-                *) pocket_status=error ;;
-            esac
-            if [ "${'$'}pocket_status" = ok ]; then
-                pocket_size=${'$'}(wc -c < "${'$'}pocket_dir/${'$'}pocket_id.out" | tr -d '[:space:]')
-            else
-                pocket_size=0
-            fi
-            pocket_need=${'$'}((pocket_size + 96))
-            if [ "${'$'}((pocket_used + pocket_need))" -gt "${'$'}pocket_cap" ]; then
-                continue
-            fi
-            pocket_used=${'$'}((pocket_used + pocket_need))
-            printf '%s\n' "${'$'}pocket_status" > "${'$'}pocket_dir/${'$'}pocket_id.keep"
-            pocket_keep="${'$'}pocket_keep ${'$'}pocket_id"
-            pocket_kept=${'$'}((pocket_kept + 1))
-        done
-        printf '%s\n' POCKET1
         pocket_emit "${'$'}pocket_dir/local"
         pocket_emit "${'$'}pocket_dir/machines"
-        printf '%s\n' "${'$'}pocket_kept"
-        for pocket_id in ${'$'}pocket_keep; do
-            pocket_status=${'$'}(cat "${'$'}pocket_dir/${'$'}pocket_id.keep")
-            printf '%s\n' "${'$'}pocket_id"
-            printf '%s\n' "${'$'}pocket_status"
-            if [ "${'$'}pocket_status" = ok ]; then
-                pocket_emit "${'$'}pocket_dir/${'$'}pocket_id.out"
-            else
-                printf '0\n\n'
-            fi
-        done
+        printf '0\n'
         exit 0
     """.trimIndent()
+
+    /** One bounded batch of `herdr --machine <id> api snapshot`. The ids are catalog profile ids. */
+    fun probeCommand(ids:List<String>):String {
+        require(ids.size in 1..RemoteMachines.PROBE_BATCH)
+        val listed=ids.joinToString(" ") { id ->
+            require(Regex("[0-9a-f]{32}").matches(id))
+            id
+        }
+        return ShellCommand.script(cli, """
+            umask 077
+            PATH="/usr/bin:/bin${'$'}{PATH:+:${'$'}PATH}"
+            pocket_dir=${'$'}(mktemp -d) || exit 1
+            trap 'rm -rf "${'$'}pocket_dir"' EXIT
+            pocket_ids='$listed'
+            pocket_auth() {
+                pocket_msg=${'$'}(tr '[:upper:]' '[:lower:]' < "${'$'}1" 2>/dev/null || true)
+                case "${'$'}pocket_msg" in
+                    *"permission denied"*)
+                        case "${'$'}pocket_msg" in
+                            *publickey*|*keyboard-interactive*|*password*) printf '%s' auth; return ;;
+                        esac ;;
+                esac
+                case "${'$'}pocket_msg" in
+                    *"signing failed"*)
+                        case "${'$'}pocket_msg" in
+                            *sign_and_send_pubkey*|*agent*) printf '%s' auth; return ;;
+                        esac ;;
+                esac
+                printf '%s' error
+            }
+            pocket_emit() {
+                wc -c < "${'$'}1" | tr -d '[:space:]'
+                printf '\n'
+                cat "${'$'}1"
+                printf '\n'
+            }
+            for pocket_id in ${'$'}pocket_ids; do
+                (
+                    if command -v timeout >/dev/null 2>&1; then
+                        timeout 12 "${'$'}herdr_bin" --machine "${'$'}pocket_id" api snapshot >"${'$'}pocket_dir/${'$'}pocket_id.out" 2>"${'$'}pocket_dir/${'$'}pocket_id.err"
+                        pocket_code=${'$'}?
+                    else
+                        "${'$'}herdr_bin" --machine "${'$'}pocket_id" api snapshot >"${'$'}pocket_dir/${'$'}pocket_id.out" 2>"${'$'}pocket_dir/${'$'}pocket_id.err" &
+                        pocket_pid=${'$'}!
+                        pocket_waited=0
+                        while kill -0 "${'$'}pocket_pid" 2>/dev/null; do
+                            if [ "${'$'}pocket_waited" -ge 12 ]; then
+                                kill "${'$'}pocket_pid" 2>/dev/null
+                                wait "${'$'}pocket_pid" 2>/dev/null
+                                pocket_code=124
+                                break
+                            fi
+                            sleep 1
+                            pocket_waited=${'$'}((pocket_waited + 1))
+                        done
+                        if [ "${'$'}{pocket_code:-}" != 124 ]; then
+                            wait "${'$'}pocket_pid"
+                            pocket_code=${'$'}?
+                        fi
+                    fi
+                    if [ "${'$'}pocket_code" -eq 0 ] && [ -s "${'$'}pocket_dir/${'$'}pocket_id.out" ]; then
+                        printf '%s' ok > "${'$'}pocket_dir/${'$'}pocket_id.status"
+                    else
+                        pocket_auth "${'$'}pocket_dir/${'$'}pocket_id.err" > "${'$'}pocket_dir/${'$'}pocket_id.status"
+                    fi
+                ) &
+            done
+            wait
+            pocket_cap=1046528
+            pocket_used=256
+            pocket_keep=
+            pocket_kept=0
+            for pocket_id in ${'$'}pocket_ids; do
+                pocket_status=${'$'}(cat "${'$'}pocket_dir/${'$'}pocket_id.status" 2>/dev/null || printf '%s' error)
+                case "${'$'}pocket_status" in
+                    ok|auth|error) ;;
+                    *) pocket_status=error ;;
+                esac
+                if [ "${'$'}pocket_status" = ok ]; then
+                    pocket_size=${'$'}(wc -c < "${'$'}pocket_dir/${'$'}pocket_id.out" | tr -d '[:space:]')
+                    if [ "${'$'}((pocket_used + pocket_size + 96))" -gt "${'$'}pocket_cap" ]; then
+                        pocket_status=omit
+                        pocket_size=0
+                    fi
+                else
+                    pocket_size=0
+                fi
+                if [ "${'$'}((pocket_used + pocket_size + 96))" -gt "${'$'}pocket_cap" ]; then
+                    continue
+                fi
+                pocket_used=${'$'}((pocket_used + pocket_size + 96))
+                printf '%s\n' "${'$'}pocket_status" > "${'$'}pocket_dir/${'$'}pocket_id.keep"
+                pocket_keep="${'$'}pocket_keep ${'$'}pocket_id"
+                pocket_kept=${'$'}((pocket_kept + 1))
+            done
+            printf '%s\n' POCKET2
+            printf '%s\n' "${'$'}pocket_kept"
+            for pocket_id in ${'$'}pocket_keep; do
+                pocket_status=${'$'}(cat "${'$'}pocket_dir/${'$'}pocket_id.keep")
+                printf '%s\n' "${'$'}pocket_id"
+                printf '%s\n' "${'$'}pocket_status"
+                if [ "${'$'}pocket_status" = ok ]; then
+                    pocket_emit "${'$'}pocket_dir/${'$'}pocket_id.out"
+                else
+                    printf '0\n\n'
+                fi
+            done
+            exit 0
+        """.trimIndent())
+    }
 
     private fun sessionSelector(session:String?):String? {
         session?.let { require(parseSession(it)==it) }

@@ -676,11 +676,17 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
     fun switchPty(command: String, columns: Int = 80, rows: Int = 24, tui:Boolean=false, remote:Boolean=false): Long? =
         startOperation(command, size(columns, rows, 0, 0), tui, remote)
 
-    /** Cancel only the pending operation, not the authenticated transport or current PTY. */
+    /**
+     * Cancel only the pending operation, not the authenticated transport or current PTY.
+     * The slot is released immediately so the next command can start while the canceled
+     * channel disconnects. The running command notices the cancel and does not deliver a result.
+     */
     fun cancelOperation(id: Long): Boolean = synchronized(lock) {
-        val operation = active?.operation ?: return@synchronized false
+        val attempt = active ?: return@synchronized false
+        val operation = attempt.operation ?: return@synchronized false
         if (operation.id != id || operation.canceled) return@synchronized false
         operation.canceled = true
+        if (attempt.operation === operation) attempt.operation = null
         true
     }
 

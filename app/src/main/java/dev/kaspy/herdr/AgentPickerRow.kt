@@ -220,6 +220,7 @@ import androidx.compose.ui.unit.sp
 @Composable internal fun RemoteConnectionGlyph(connection:RemoteConnection,diameter:androidx.compose.ui.unit.Dp=10.dp) {
     val color=when(connection) {
         RemoteConnection.ONLINE -> Color(0xFF3DDC84)
+        RemoteConnection.CONNECTING,RemoteConnection.RECONNECTING -> Color(0xFFFFB020)
         RemoteConnection.AUTH,RemoteConnection.ATTENTION -> Color(0xFFFF6B6B)
         RemoteConnection.DISABLED,RemoteConnection.UNCHECKED -> Color(0xFF9AA0A6)
     }
@@ -230,8 +231,13 @@ import androidx.compose.ui.unit.sp
         when(connection) {
             RemoteConnection.ONLINE,RemoteConnection.AUTH,RemoteConnection.ATTENTION ->
                 drawCircle(color,radius*0.72f,center)
+            RemoteConnection.RECONNECTING -> {
+                drawCircle(color,radius*0.72f,center,style=Stroke(width=radius*0.28f))
+                drawCircle(color,radius*0.28f,center)
+            }
+            RemoteConnection.CONNECTING,RemoteConnection.UNCHECKED ->
+                drawCircle(color,radius*0.72f,center,style=Stroke(width=radius*0.28f))
             RemoteConnection.DISABLED -> drawCircle(color,radius*0.42f,center)
-            RemoteConnection.UNCHECKED -> drawCircle(color,radius*0.72f,center,style=Stroke(width=radius*0.28f))
         }
     }
 }
