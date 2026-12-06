@@ -1448,14 +1448,15 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         cancelRemoteProbes()
         agentSettingsNotice=null
         agentSettingsWork=AgentSettingsWork.Read(renamed)
-        val started=rosterLoad.readSnapshot(route.session,
-            onSnapshot={ text ->
-                agentSettingsRequest=null
-                acceptAgentSettings(SshSession.Event.OperationList(0,text.toByteArray(Charsets.UTF_8),ByteArray(0),0))
-            },
-            onFailure={ failedAgentSettings() },
-            onStarted={ agentSettingsRequest=it },
-        )
+        val machine=remoteSessionMachineId(route.address)
+        val onSnapshot: (String) -> Unit = { text ->
+            agentSettingsRequest=null
+            acceptAgentSettings(SshSession.Event.OperationList(0,text.toByteArray(Charsets.UTF_8),ByteArray(0),0))
+        }
+        val onFailure: () -> Unit = { failedAgentSettings() }
+        val onStarted: (Long) -> Unit = { agentSettingsRequest=it }
+        val started=if(machine!=null) rosterLoad.readRemote(machine,onSnapshot,onFailure,onStarted)
+            else rosterLoad.readSnapshot(route.session,onSnapshot,onFailure,onStarted)
         if(!started) {
             agentSettingsRequest=null
             agentSettingsWork=null
@@ -1518,7 +1519,10 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         val ok=event.exitStatus==0
         when(work) {
             is AgentSettingsWork.Read -> {
-                val details=if(ok) runCatching {activeProfileRow(route.backend.parse(response),route.address)}.getOrNull() else null
+                val details=if(ok) runCatching {
+                    if(route.backend==AgentBackend.TUI) agentDetailsRow(route.address,response)
+                    else activeProfileRow(route.backend.parse(response),route.address)
+                }.getOrNull() else null
                 activeAgentDetails=details?.takeIf {route.lucid==null || it.tuiLocation==route.lucid.location}
                 if(activeAgentDetails!=null && details!=null) {
                     if(route.lucid!=null) lucidAgentRow=details else if(details.remoteMachine==null) agentName=details.name
@@ -1906,6 +1910,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
 
     private fun startTerminalSwitch(session:CoreSession,newlyCreated:Boolean=false,remoteCommand:RemoteCommand?=null) {
         cancelRemoteProbes()
+        releaseRosterRead()
         rosterLoad.cancelCatalog()
         pendingRemoteLaunch=remoteCommand
         if(showSessionPicker) {attachFromColdRoster(session,newlyCreated);return}
@@ -2141,6 +2146,12 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Drops the warm or cold snapshot read so a terminal switch can take the SSH slot. */
+    private fun releaseRosterRead() {
+        if(rosterLoad.cancelRead() && listing) { busy=false; listing=false }
+        rosterRefreshActive=false
+    }
+
     private fun clearAgentSwitcher() {
         interruptedRosterNotice=when(tuiWork) {
             is TuiRosterWork.Rename -> "Connection interrupted during rename. Check the name in Herdr."
@@ -2156,9 +2167,9 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         switchOperation=null
         switchCandidate=null
         switchSessions=emptyList()
+        releaseRosterRead()
         rosterLoad.cancelCatalog()
         clearRemoteProbes()
-        rosterRefreshActive=false
         coreShellCreate=null
         switchingNewTerminal=false
         renamingAgent=null

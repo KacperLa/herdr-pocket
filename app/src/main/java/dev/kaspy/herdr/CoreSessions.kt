@@ -122,6 +122,34 @@ private val agentCardSeparators=Regex("[|·•]|\\s+[—–-]\\s+")
 internal fun activeProfileRow(roster:List<CoreSession>,address:String):CoreSession? =
     roster.singleOrNull {it.state=="live" && it.address==address}
 
+/** `remote:<32 hex>:<terminal>` from a launched remote row. Other roster keys are not this form. */
+internal fun remoteSessionMachineId(address:String):String? {
+    if(!address.startsWith("remote:")) return null
+    val rest=address.removePrefix("remote:")
+    val split=rest.indexOf(':')
+    if(split<=0 || split>=rest.lastIndex) return null
+    val id=rest.substring(0,split)
+    return id.takeIf {it.length==32 && it.all {it in '0'..'9' || it in 'a'..'f'} && rest.substring(split+1).isNotEmpty()}
+}
+
+/**
+ * Agent Details for a remote launch come from that machine's snapshot.
+ * [snapshot] is the body of [agentDetailsCommand], never the local roster.
+ * The returned row keeps the namespaced address so it still matches the open terminal.
+ */
+internal fun agentDetailsCommand(address:String,session:String?):RemoteCommand {
+    val machine=remoteSessionMachineId(address)
+    return if(machine!=null) TuiAgents.probeCommand(machine) else TuiAgents.listCommand(session)
+}
+
+internal fun agentDetailsRow(address:String,snapshot:String):CoreSession? {
+    val machine=remoteSessionMachineId(address)
+    val rows=TuiAgents.parse(snapshot)
+    if(machine==null) return activeProfileRow(rows,address)
+    val row=activeProfileRow(rows,address.removePrefix("remote:$machine:")) ?: return null
+    return row.copy(address=address)
+}
+
 internal fun groupedLiveRoster(sessions:List<CoreSession>):Pair<List<CoreSession>, List<CoreSession>> =
     sessions.filter {it.state=="live"}.distinctBy {it.address}.partition {it.isAgent}
 
