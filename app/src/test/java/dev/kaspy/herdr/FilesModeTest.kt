@@ -8,10 +8,13 @@ import org.junit.Test
 
 class FilesModeTest {
     private val entry = AgentFileEntry("notes.txt", isDirectory = false)
-    private fun open(view: FilesView, folder: String? = "/work") =
-        FilesMode.Open(folder, FilesListing.Read(listOf(entry), canGoBack = true), view = view)
+    private fun open(view: FilesView, folder: String? = "/work/sub", canGoBack: Boolean = true) =
+        FilesMode.Open(folder, FilesListing.Read(listOf(entry)), view = view, canGoBack = canGoBack)
 
-    @Test fun onlyAnIdleBrowsingViewAllowsFolderActions() {
+    private fun unread(folder: String = "/work/sub") =
+        FilesMode.Open(folder, FilesListing.Unread, view = FilesView.Browsing(), canGoBack = true)
+
+    @Test fun onlyAnIdleBrowsingViewOfAListedFolderAllowsFolderActions() {
         assertFalse(FilesMode.Closed.canAct())
         assertFalse(open(FilesView.Loading).canAct())
         assertFalse(open(FilesView.Failed("no", canRetry = true)).canAct())
@@ -58,7 +61,7 @@ class FilesModeTest {
         )
         for (view in views) {
             val state = open(view)
-            assertEquals("/work", state.folder)
+            assertEquals("/work/sub", state.folder)
             assertEquals(listOf(entry), state.entries)
             assertTrue(state.canGoBack)
             assertSame(view, state.view)
@@ -86,8 +89,46 @@ class FilesModeTest {
     @Test fun anUnreadListingHidesTheFolderItHasNotListed() {
         val unread = open(FilesView.Viewing(FilesContent.Unrenderable("blob"))).copy(listing = FilesListing.Unread)
         assertEquals(emptyList<AgentFileEntry>(), unread.entries)
-        assertFalse(unread.canGoBack)
-        assertEquals("/work", unread.folder)
+        assertEquals("/work/sub", unread.folder)
+    }
+
+    @Test fun aPathAloneKnowsWhetherItHasAParent() {
+        assertTrue(open(FilesView.Browsing()).canGoBack)
+        assertFalse(open(FilesView.Browsing(), folder = "/", canGoBack = false).canGoBack)
+    }
+
+    @Test fun anUnreadFolderIsNeverAnIdleFolder() {
+        assertTrue(unread().listingUnread)
+        assertFalse(unread().canAct())
+        assertFalse(unread().copy(view = FilesView.Loading).listingUnread)
+        assertFalse(unread().copy(view = FilesView.Failed("no", canRetry = true)).listingUnread)
+        assertFalse(open(FilesView.Browsing()).listingUnread)
+    }
+
+    @Test fun twoBacksFromALinkedFileEndInARecoverableUnreadFolder() {
+        // A terminal link opened /work/sub/notes.txt: the file shows, the folder is known but unread.
+        val linked = unread().copy(view = FilesView.Viewing(FilesContent.Unrenderable("notes.txt")))
+        // Back drops the preview and starts listing the folder.
+        assertEquals(FilesBackAction.FOLDER_CONTENTS, linked.backAction())
+        val listing = linked.copy(view = FilesView.Loading)
+        assertFalse(listing.canAct())
+        // Back again before the listing lands cancels only the read.
+        assertEquals(FilesBackAction.CANCEL_READ, listing.backAction())
+        val cancelled = listing.cancelledRead()
+        assertEquals("/work/sub", cancelled.folder)
+        assertSame(FilesListing.Unread, cancelled.listing)
+        assertTrue("Retry must offer to list it", cancelled.listingUnread)
+        assertFalse("an unlisted folder is not an empty one", cancelled.canAct())
+        assertTrue("Up stays available", cancelled.canGoBack)
+        // Another Back is now plain navigation.
+        assertEquals(FilesBackAction.PARENT, cancelled.backAction())
+        assertEquals(FilesBackAction.MENU, cancelled.copy(canGoBack = false).backAction())
+    }
+
+    @Test fun retryAsksAFolderForItsListingButAsksAViewForItsLastRead() {
+        // A cancelled read leaves no listing: Retry must ask for the folder, not the link's file.
+        assertTrue(unread().listingUnread)
+        assertFalse(unread().copy(listing = FilesListing.Read(emptyList())).listingUnread)
     }
 
     @Test fun aDiffViewIsNeverAnIdleFolder() {

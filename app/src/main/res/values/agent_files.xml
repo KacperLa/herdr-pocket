@@ -10,6 +10,7 @@
     <string name="agent_files_empty_file">This file is empty.</string>
     <string name="agent_files_parent">Up one folder</string>
     <string name="agent_files_empty_folder">This folder is empty.</string>
+    <string name="agent_files_folder_unread">This folder’s contents aren’t loaded.</string>
     <string name="agent_files_folder">Folder</string>
     <string name="agent_files_file">File</string>
     <string name="agent_files_unavailable_entry">Cannot open</string>
