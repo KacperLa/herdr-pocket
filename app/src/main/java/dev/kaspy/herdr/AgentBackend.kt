@@ -105,10 +105,26 @@ internal object TuiAgents {
         return resolve(listOf("terminal","attach",address),session,minimumVersion,viaStdin=false)
     }
 
-    /** Only the destination sees its raw terminal ID. Namespaced roster IDs never reach the CLI. */
-    fun remotePaneCommand(machine:RemoteMachine,address:String):RemoteCommand {
-        require(machine.connection==RemoteConnection.ONLINE && remoteSessionMachineId(address)==machine.id)
-        return attachCommand(address.removePrefix("remote:${machine.id}:"),machine.session)
+    /**
+     * Uses the first host's SSH client and trust store. The second host runs
+     * the normal one-pane attach, not the remote full-screen Herdr client.
+     * Request a destination PTY so Herdr receives terminal input and resizing.
+     */
+    fun remotePaneAttachCommand(machine:RemoteMachine,address:String):RemoteCommand {
+        require(machine.connection==RemoteConnection.ONLINE)
+        require(remoteSessionMachineId(address)==machine.id)
+        require(RemoteMachines.safeTarget(machine.target))
+        // Restrict the argument before it can reach OpenSSH config expansions.
+        require(Regex("(?:ssh://)?[A-Za-z0-9.@_:+\\[\\]-]+").matches(machine.target))
+        val pane=address.removePrefix("remote:${machine.id}:")
+        val session=machine.session.also { require(parseSession(it)==it) }
+        val destination=attachCommand(pane,session)
+        check(destination.stdin==null)
+        val args=listOf("-tt","-e","none","-a","-x","-o","ClearAllForwardings=yes",
+            "-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
+            "-o","ConnectTimeout=10","-o","ConnectionAttempts=1","--",machine.target,destination.command)
+        val relay="exec ssh " + args.joinToString(" ",transform=ShellCommand::quote)
+        return RemoteCommand("/bin/sh -c " + ShellCommand.quote(relay))
     }
 
     fun machines(catalog:String):List<RemoteMachine> = RemoteMachines.parseCatalog(catalog).orEmpty()

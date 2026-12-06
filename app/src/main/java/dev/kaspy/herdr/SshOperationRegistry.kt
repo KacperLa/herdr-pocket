@@ -2,7 +2,7 @@ package dev.kaspy.herdr
 
 internal sealed interface SshOperationResult {
     data class Listed(val event: SshSession.Event.OperationList) : SshOperationResult
-    data class Failed(val message: String, val tooLarge: Boolean = false, val rejectedJumpPin:String?=null) : SshOperationResult
+    data class Failed(val message: String, val tooLarge: Boolean = false) : SshOperationResult
     data class Switched(val event: SshSession.Event.OperationSwitched) : SshOperationResult
 }
 

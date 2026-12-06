@@ -107,41 +107,58 @@ class RemoteMachinesTest {
         assertTrue(rosterMachineGroups(emptyList(), listed, "", SpaceStatusFilter.ALL).any { it.title == "M8" })
     }
 
-    @Test fun jumpAttachesTheSelectedPaneAndUsesOnlyExplicitDestination() {
+    @Test fun launchUsesSavedHostAndOnlyTheSelectedPane() {
         val online = sample(build, "Build", "dev@workbox", "default", RemoteConnection.ONLINE)
-        val address="remote:$build:term_selected"
-        val cmd=TuiAgents.remotePaneCommand(online,address)
-        assertEquals(TuiAgents.attachCommand("term_selected","default"),cmd)
-        assertEquals(TuiAgents.attachCommand("term_selected","agents"),
-            TuiAgents.remotePaneCommand(online.copy(session="agents"),address))
-        assertTrue(runCatching {TuiAgents.remotePaneCommand(online,"remote:$auth:term_selected")}.isFailure)
-        assertTrue(runCatching {TuiAgents.remotePaneCommand(online,"remote:$build:-term")}.isFailure)
-        val row=CoreSession(address, "Agent", "live", "Codex", null,remoteMachine=online)
-        assertEquals(RemoteOpen.Launch(cmd),remoteOpen(row))
-        assertTrue(remoteOpen(row.copy(remoteMachine=online.copy(connection=RemoteConnection.DISABLED))) is RemoteOpen.Unavailable)
-
-        assertEquals(SshConfig("workbox",22,"dev",null),jumpDestination("dev@workbox","relay"))
-        assertEquals(SshConfig("workbox",2022,"dev",null),jumpDestination("ssh://dev@workbox:2022","relay"))
-        assertEquals(SshConfig("workbox",22,"relay",null),jumpDestination("workbox","relay"))
-        assertEquals(2022,jumpDestination("ssh://dev@[::1]:2022","relay")?.port)
-        for (unsafe in listOf("-oProxyCommand=id","bad host","host;whoami","ssh://user:pass@host",
-                "ssh://dev@host:","ssh://dev@host:0","ssh://dev@host/path","ssh://dev@host#frag",
-                "ssh://dev@host?x=1","dev@@host","dev@host:2222","ssh://dev%20@host"))
-            assertNull(unsafe,jumpDestination(unsafe,"relay"))
-    }
-
-    @Test fun jumpUsesOnlyTheEndpointResolvedByTheFirstHost() {
-        val cmd=checkNotNull(jumpLookupCommand("jetson-agx","relay"))
-        assertEquals("/bin/sh -s",cmd.command)
-        assertEquals("LC_ALL=C exec ssh -G -T -- 'jetson-agx'\n",cmd.stdin?.toString(Charsets.UTF_8))
-        val effective="host jetson-agx\nhostname 192.0.2.12\nuser jetson\nport 2222\nidentityfile /home/relay/.ssh/other"
-        assertEquals(JumpLookup.Destination(SshConfig("192.0.2.12",2222,"jetson",null)),parseJumpLookup(effective))
-        assertEquals(JumpLookup.Invalid,parseJumpLookup(effective+"\nport 22"))
-        assertEquals(JumpLookup.Invalid,parseJumpLookup(effective.replace("hostname 192.0.2.12","hostname host;cmd")))
-        assertEquals(JumpLookup.RequiresProxy,parseJumpLookup(effective+"\nproxyjump other"))
-        assertEquals(JumpLookup.RequiresProxy,parseJumpLookup(effective+"\nproxycommand ssh other"))
-        assertNull(jumpLookupCommand("-oProxyCommand=id","relay"))
-        assertNull(jumpLookupCommand("host;id","relay"))
+        val target = "ssh://dev@workbox:2222"
+        val named = online.copy(session = "agents", target = target)
+        val address = "remote:$build:term_selected"
+        val launch = remoteOpen(CoreSession(address, "Agent", "live", "Codex", null,remoteMachine = named))
+        assertTrue(launch is RemoteOpen.Launch)
+        val cmd = TuiAgents.remotePaneAttachCommand(named,address)
+        assertNull(cmd.stdin)
+        assertFalse(cmd.command.contains("'--remote'"))
+        val dir = java.nio.file.Files.createTempDirectory("pocket-remote-pane").toFile()
+        try {
+            val ssh = dir.resolve("ssh")
+            val herdr = dir.resolve("herdr")
+            ssh.writeText("""#!/bin/sh
+                while [ "$#" -gt 1 ]; do
+                    printf '%s\n' "$1"
+                    shift
+                done > "${'$'}POCKET_SSH_ARGS"
+                exec /bin/sh -c "$1"
+            """.trimIndent() + "\n")
+            herdr.writeText("""#!/bin/sh
+                if [ "$1" = --version ]; then echo 'herdr 0.9.5'; exit; fi
+                printf '%s\n' "$@"
+            """.trimIndent()+"\n")
+            check(ssh.setExecutable(true) && herdr.setExecutable(true))
+            val argsFile=dir.resolve("args")
+            fun run(command:RemoteCommand):List<String> {
+                val p=ProcessBuilder("/bin/sh","-c",command.command).redirectErrorStream(true).also {
+                    it.environment()["PATH"]=dir.path+":/usr/bin:/bin"
+                    it.environment()["POCKET_SSH_ARGS"]=argsFile.path
+                }.start()
+                check(p.waitFor(5,java.util.concurrent.TimeUnit.SECONDS))
+                val output=p.inputStream.bufferedReader().readLines()
+                assertEquals(output.toString(),0,p.exitValue())
+                return output
+            }
+            assertEquals(listOf("--session","agents","terminal","attach","term_selected"),run(cmd))
+            assertEquals(listOf("-tt","-e","none","-a","-x","-o","ClearAllForwardings=yes",
+            "-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
+                "-o","ConnectTimeout=10","-o","ConnectionAttempts=1","--",target), argsFile.readLines())
+            assertEquals(listOf("--session","default","terminal","attach","term_other"),
+                run(TuiAgents.remotePaneAttachCommand(online,"remote:$build:term_other")))
+        } finally { dir.deleteRecursively() }
+        for (unsafe in listOf("-oProxyCommand=id","bad host","host;whoami","host$(id)"))
+            assertTrue(runCatching { TuiAgents.remotePaneAttachCommand(online.copy(target = unsafe),address) }.isFailure)
+        for (invalid in listOf("term_selected","remote:$build:-term","remote:$build:remote:nested",
+            "remote:${"f".repeat(32)}:term_selected"))
+            assertTrue(runCatching { TuiAgents.remotePaneAttachCommand(online,invalid) }.isFailure)
+        assertTrue(runCatching { TuiAgents.attachCommand(address) }.isFailure)
+        assertTrue(remoteOpen(CoreSession(address, "Agent", "live", "Codex", null,
+            remoteMachine = online.copy(connection = RemoteConnection.DISABLED))) is RemoteOpen.Unavailable)
     }
 
     @Test fun rememberedSnapshotStaysVisibleWithAgeWhileTheMachineIsUnreachable() {
