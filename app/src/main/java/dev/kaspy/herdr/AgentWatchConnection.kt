@@ -121,11 +121,13 @@ internal class AgentWatchConnection(
         val command=transport.openChannel("exec") as ChannelExec
         command.setPty(false)
         command.setAgentForwarding(false)
-        command.setCommand(TuiAgents.resolve(listOf("status","server","--json"),namedSession))
+        val remote=TuiAgents.resolve(listOf("status","server","--json"),namedSession)
+        command.setCommand(remote.command)
         val input=BufferedInputStream(command.inputStream)
         try {
             return timed(command) {
                 command.connect(5000)
+                remote.stdin?.let {payload -> command.outputStream.use {it.write(payload)}}
                 val result=try {AgentWatchProtocol.boundedLine(input,16*1024)} catch(error:IOException) {
                     if(command.exitStatus in listOf(2,127)) throw WatchStopped(AgentWatchState.UNSUPPORTED)
                     throw error

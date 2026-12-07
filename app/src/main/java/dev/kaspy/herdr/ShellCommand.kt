@@ -32,10 +32,53 @@ internal class RemoteCli(
     }
 }
 
+/**
+ * One SSH exec command. Non-PTY commands carry their script on stdin as
+ * `/bin/sh -s`, so the account's login shell never re-parses it. A PTY needs
+ * terminal input and tty echo, so it keeps `/bin/sh -c` with SSH-shell-safe quoting and
+ * has no EOF delimiter to switch to stdin.
+ */
+internal data class RemoteCommand(val command: String, val stdin: ByteArray? = null) {
+    /** User-supplied commands and test literals that are already shell strings. */
+    companion object {
+        fun raw(s: String): RemoteCommand = RemoteCommand(s)
+    }
+}
+
 /** POSIX quoting and `/bin/sh -c` assembly for remote commands. */
 internal object ShellCommand {
     /** The only POSIX single-quote implementation in the app. */
     fun quote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+
+    /**
+     * OpenSSH hands the command to the account's shell first. Fish interprets
+     * backslashes even in single quotes, unlike POSIX sh. Escape both quotes
+     * and backslashes outside single-quoted segments, where both agree.
+     */
+    fun pty(payload: String): RemoteCommand = RemoteCommand(buildString {
+        append("/bin/sh -c '")
+        for (character in payload) {
+            if (character == '\\' || character == '\'') {
+                append('\'').append('\\').append(character).append('\'')
+            } else {
+                append(character)
+            }
+        }
+        append('\'')
+    })
+
+    /**
+     * Byte-exact octal escapes for a value embedded in a PTY shell string.
+     * Backslashes, quotes and spaces survive POSIX and fish single quoting; the
+     * receiving `printf %b` restores the bytes. No embedded value can alter quoting.
+     */
+    fun octalBytes(value: String): String = buildString {
+        for (byte in value.toByteArray(Charsets.UTF_8)) {
+            val n = byte.toInt() and 0xFF
+            append("\\0")
+            append((n shr 6) and 7).append((n shr 3) and 7).append(n and 7)
+        }
+    }
 
     /** Renders `"$bin" <session> <quoted argv…>` without an `exec` prefix. */
     fun call(cli: RemoteCli, argv: List<String>, session: String? = null): String = buildString {
@@ -52,11 +95,20 @@ internal object ShellCommand {
         argv: List<String>,
         session: String? = null,
         prelude: String? = null,
-    ): String = "/bin/sh -c " + quote(wrap(cli, "exec " + call(cli, argv, session), prelude))
+        viaStdin: Boolean = true,
+    ): RemoteCommand = render(wrap(cli, "exec " + call(cli, argv, session), prelude), viaStdin)
 
     /** Runs a caller-supplied shell body after the resolver and optional [prelude]. */
-    fun script(cli: RemoteCli, body: String, prelude: String? = null): String =
-        "/bin/sh -c " + quote(wrap(cli, body, prelude))
+    fun script(
+        cli: RemoteCli,
+        body: String,
+        prelude: String? = null,
+        viaStdin: Boolean = true,
+    ): RemoteCommand = render(wrap(cli, body, prelude), viaStdin)
+
+    private fun render(payload: String, viaStdin: Boolean): RemoteCommand =
+        if (viaStdin) RemoteCommand("/bin/sh -s", payload.toByteArray(Charsets.UTF_8))
+        else pty(payload)
 
     private fun wrap(cli: RemoteCli, body: String, prelude: String?): String = buildString {
         append(cli.resolver).append('\n')

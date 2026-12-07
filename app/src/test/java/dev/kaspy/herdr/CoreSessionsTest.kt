@@ -4,6 +4,7 @@ import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class CoreSessionsTest {
@@ -81,6 +82,28 @@ class CoreSessionsTest {
         assertEquals(listOf("newer","older"),ids(SpaceStatusFilter.WORKING))
         assertEquals(listOf("other","newer","older"),ids(SpaceStatusFilter.WORKING,""))
         assertEquals(emptyList<String>(),ids(SpaceStatusFilter.IDLE))
+    }
+
+    @Test fun attachKeepsTheAddressOutOfThePtyShellString() {
+        val address="box/a'; printf nope; #\$(printf injected)\\"
+        val command=CoreSessions.attachCommand(address)
+        assertNull(command.stdin)
+        assertTrue(command.command.startsWith("/bin/sh -c "))
+        assertTrue(command.command.contains("printf"))
+        assertTrue(command.command.contains("%b"))
+        assertTrue(command.command.contains("pocket_addr="))
+        assertFalse(command.command.contains("box/"))
+        assertFalse(command.command.contains("printf nope"))
+        assertFalse(command.command.contains("injected"))
+    }
+
+    @Test fun attachAddressSurvivesAFishLoginShell() = withShellFixture { path, home ->
+        val fish=fishPath()
+        assumeTrue("fish is not on PATH",fish!=null)
+        install(File(home,".local/bin"),"HOME")
+        val address="box/a'; printf nope; #\$(printf injected)\\"
+        assertEquals(Result(0,"HOME\nattach\n--\n$address\n",""),
+            runShell(CoreSessions.attachCommand(address),path,home,fish))
     }
 
     @Test fun parsesPinnedCompactCliFormat() {
@@ -234,12 +257,15 @@ class CoreSessionsTest {
         assertTrue(stub.setExecutable(true))
     }
 
-    private fun runShell(command:String,path:File,home:File?):Result {
-        val process=ProcessBuilder("/bin/sh","-c",command).apply {
-            environment().clear()
-            environment()["PATH"]=path.absolutePath
-            if(home!=null) environment()["HOME"]=home.absolutePath
-        }.start()
+    private fun runShell(command:RemoteCommand,path:File,home:File?,fish:String?=null):Result {
+        val builder = if(fish!=null) ProcessBuilder(fish,"-c",command.command)
+            else if(command.stdin!=null) ProcessBuilder("/bin/sh","-s")
+            else ProcessBuilder("/bin/sh","-c",command.command)
+        builder.environment().clear()
+        builder.environment()["PATH"]=path.absolutePath
+        if(home!=null) builder.environment()["HOME"]=home.absolutePath
+        val process=builder.start()
+        command.stdin?.let {payload -> process.outputStream.use {it.write(payload)}}
         try {
             assertTrue("Shell command timed out",process.waitFor(5,TimeUnit.SECONDS))
             return Result(process.exitValue(),process.inputStream.bufferedReader().readText(),process.errorStream.bufferedReader().readText())

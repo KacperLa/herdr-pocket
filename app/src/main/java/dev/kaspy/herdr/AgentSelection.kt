@@ -14,3 +14,7 @@ internal fun agentSelection(
     selected.address == activeAddress -> AgentSelection.RESUME_CURRENT
     else -> AgentSelection.SWITCH
 }
+
+/** A cold or fast attempt stays on the roster. Only a slow remote switch can dim an existing PTY. */
+internal fun showIncumbentDuringAttach(remote:Boolean,terminalVisible:Boolean,progressVisible:Boolean):Boolean =
+    remote && terminalVisible && progressVisible

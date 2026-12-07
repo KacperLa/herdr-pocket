@@ -22,6 +22,10 @@ internal class TuiAttachFrame {
     private var cleared = false
     private var ready = false
 
+    /** Stop previewing raw output as soon as any synchronized block opens. */
+    internal var hasStarted: Boolean = false
+        private set
+
     fun observe(bytes: ByteArray, offset: Int = 0, count: Int = bytes.size-offset): Boolean {
         if (ready) return true
         for (i in offset until offset + count) {
@@ -30,6 +34,7 @@ internal class TuiAttachFrame {
                 startMatch = advance(Start, StartOverlap, startMatch, value)
                 if (startMatch == Start.size) {
                     inFrame = true
+                    hasStarted = true
                     cleared = false
                     clearMatch = 0
                     endMatch = 0

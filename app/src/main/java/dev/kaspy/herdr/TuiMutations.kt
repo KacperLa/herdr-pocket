@@ -37,7 +37,7 @@ internal object TuiMutations {
     fun inspectTarget(location:TuiLocation,target:RenameTarget,session:String?) =
         inspectRenameTarget(location,target==RenameTarget.AGENT,session)
 
-    fun renameTarget(location:TuiLocation,target:RenameTarget,label:String,session:String?):String {
+    fun renameTarget(location:TuiLocation,target:RenameTarget,label:String,session:String?):RemoteCommand {
         require(canRenameTarget(label,target))
         return when(target) {
             RenameTarget.TAB -> TuiAgents.resolve(listOf("tab","rename",checkedId(location.tabId),label),session)
@@ -63,10 +63,10 @@ internal object TuiMutations {
     fun canRename(label:String)=label.length in 1..100 && label==label.trim() &&
         !label.startsWith('-') && label.none(Char::isISOControl)
 
-    fun inspectPane(location:TuiLocation,session:String?) =
+    fun inspectPane(location:TuiLocation,session:String?):RemoteCommand =
         TuiAgents.resolve(listOf("pane","get",checkedId(location.paneId)),session)
 
-    fun renamePane(location:TuiLocation,label:String,session:String?):String {
+    fun renamePane(location:TuiLocation,label:String,session:String?):RemoteCommand {
         require(canRename(label))
         return TuiAgents.resolve(listOf("pane","rename",checkedId(location.paneId),label),session)
     }
@@ -79,10 +79,10 @@ internal object TuiMutations {
 
     fun canRenameSelection(label:String,isAgent:Boolean)=if(isAgent) canStart(label) else canRename(label)
 
-    fun inspectRenameTarget(location:TuiLocation,isAgent:Boolean,session:String?):String =
+    fun inspectRenameTarget(location:TuiLocation,isAgent:Boolean,session:String?):RemoteCommand =
         if(isAgent) TuiAgents.resolve(listOf("agent","get",checkedId(location.paneId)),session) else inspectPane(location,session)
 
-    fun renameSelection(location:TuiLocation,isAgent:Boolean,label:String,session:String?):String {
+    fun renameSelection(location:TuiLocation,isAgent:Boolean,label:String,session:String?):RemoteCommand {
         if(!isAgent) return renamePane(location,label,session)
         require(canRenameSelection(label,true))
         return TuiAgents.resolve(listOf("agent","rename",checkedId(location.paneId),label),session)
@@ -111,15 +111,15 @@ internal object TuiMutations {
         }
     }
 
-    fun createTab(workspaceId:String,name:String,session:String?):String {
+    fun createTab(workspaceId:String,name:String,session:String?):RemoteCommand {
         require(canStart(name))
         return TuiAgents.resolve(listOf("tab","create","--workspace",checkedId(workspaceId),"--label",name,"--no-focus"),session)
     }
 
-    fun createShellWorkspace(session:String?):String =
+    fun createShellWorkspace(session:String?):RemoteCommand =
         TuiAgents.resolve(listOf("workspace","create","--no-focus"),session)
 
-    fun createShellTab(workspaceId:String,session:String?):String =
+    fun createShellTab(workspaceId:String,session:String?):RemoteCommand =
         TuiAgents.resolve(listOf("tab","create","--workspace",checkedId(workspaceId),"--no-focus"),session)
 
     fun workspaceChoices(json:String):List<TuiWorkspaceChoice> = runCatching {
@@ -146,7 +146,7 @@ internal object TuiMutations {
             tab.opt("workspace_id")==it.workspaceId && tab.opt("tab_id")==it.tabId}
     }.getOrNull()
 
-    fun startAgent(name:String,runner:Runner,pane:TuiLocation,session:String?):String {
+    fun startAgent(name:String,runner:Runner,pane:TuiLocation,session:String?):RemoteCommand {
         require(canStart(name))
         return TuiAgents.resolve(listOf("agent","start",name,"--kind",runner.cli,"--pane",checkedId(pane.paneId),
             "--timeout","18000"),session)
@@ -161,4 +161,12 @@ internal object TuiMutations {
     private fun result(json:String,type:String)=runCatching {
         HerdrEnvelope.result(HerdrEnvelope.parse(json),type)
     }.getOrNull()
+}
+
+/** A new local shell can reuse a pane, tab, or workspace id that also exists on a saved machine. */
+internal fun conflictsWithLocalShell(row:CoreSession,fresh:TuiLocation,newWorkspace:Boolean):Boolean {
+    if(row.remoteMachine!=null) return false
+    val place=row.tuiLocation
+    return row.address==fresh.terminalId || place?.paneId==fresh.paneId ||
+        (newWorkspace && place?.workspaceId==fresh.workspaceId) || place?.tabId==fresh.tabId
 }

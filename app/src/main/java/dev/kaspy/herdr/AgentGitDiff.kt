@@ -77,7 +77,7 @@ internal object AgentGitDiff {
     )
 
     /** Builds a read-only POSIX shell command that inspects Git diff scoped to [folder]. */
-    fun command(folder: String, mode: GitDiffMode): String? {
+    fun command(folder: String, mode: GitDiffMode): RemoteCommand? {
         val dir = AgentFiles.absolute(folder) ?: return null
         val quotedDir = ShellCommand.quote(dir)
         val git = "\"\$git_bin\" -C \"\$dir\""

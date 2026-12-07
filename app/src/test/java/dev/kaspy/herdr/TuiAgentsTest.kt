@@ -159,6 +159,7 @@ class TuiAgentsTest {
 
     @Test fun cliUsesOneReadOnlySnapshotAndSameNamedSessionWithoutTakeover() {
         val root=Files.createTempDirectory("herdr tui ").toFile()
+        val tools=coreutilsPath(root)
         try {
             val app=root.resolve(".local/bin/herdr")
             checkNotNull(app.parentFile).mkdirs()
@@ -169,8 +170,8 @@ class TuiAgentsTest {
                 if [ "${'$'}1" = '--session' ]; then shift 2; fi
                 case "${'$'}1 ${'$'}2" in
                     'api snapshot')
-                        [ "${'$'}FIXTURE" = legacy ] && exit 1
                         printf '%s\n' '{"result":{"type":"session_snapshot","snapshot":{"agents":[]}}}' ;;
+                    'machine list') printf '%s\n' '[]' ;;
                     'agent list') printf '%s\n' '{"result":{"type":"agent_list","agents":[{"terminal_id":"term_abc","agent":"codex","pane_id":"p","workspace_id":"w","tab_id":"t"}]}}' ;;
                     'pane list') printf '%s\n' '{"result":{"type":"pane_list","panes":[{"terminal_id":"term_abc","pane_id":"p","workspace_id":"w","tab_id":"t","label":"Atlas Lab"}]}}' ;;
                     'tab list') printf 'not JSON\n'; exit 1 ;;
@@ -180,14 +181,14 @@ class TuiAgentsTest {
                 esac
             """.trimIndent()+"\n")
             assertTrue(app.setExecutable(true))
-            fun run(command:String,fixture:String="snapshot"):Pair<String,List<String>> {
+            fun run(command:RemoteCommand,fixture:String="snapshot"):Pair<String,List<String>> {
                 val calls=root.resolve("calls")
                 calls.delete()
-                val p=ProcessBuilder("/bin/sh","-c",command)
-                p.environment()["PATH"]=root.resolve("no-interactive-path").path
-                p.environment()["HOME"]=root.path
-                p.environment()["FIXTURE"]=fixture
-                val process=p.start()
+                val process=startRemote(command) {
+                    it.environment()["PATH"]=root.resolve("no-interactive-path").path+":"+tools
+                    it.environment()["HOME"]=root.path
+                    it.environment()["FIXTURE"]=fixture
+                }
                 assertTrue(process.waitFor(3,TimeUnit.SECONDS))
                 assertEquals(0,process.exitValue())
                 return process.inputStream.bufferedReader().readText() to calls.readLines()
@@ -195,13 +196,18 @@ class TuiAgentsTest {
             run(TuiAgents.listCommand()).let { (data,calls) ->
                 assertEquals(listOf("api snapshot"),calls)
                 assertTrue(TuiAgents.parse(data).isEmpty())
+                assertNull(RemoteMachines.parseCatalog(data))
+            }
+            run(TuiAgents.catalogCommand()).let { (data,calls) ->
+                assertEquals(listOf("machine list --json"),calls)
+                assertEquals(emptyList<RemoteMachine>(), RemoteMachines.parseCatalog(data))
             }
             run(TuiAgents.listCommand("coding.dev")).let { (data,calls) ->
                 assertEquals(listOf("--session coding.dev api snapshot"),calls)
                 assertTrue(TuiAgents.parse(data).isEmpty())
             }
-            run(TuiAgents.listCommand("coding.dev"),fixture="legacy").let { (data,calls) ->
-                assertEquals(listOf("api snapshot","agent list","pane list","tab list","workspace list")
+            run(TuiAgents.legacyListCommand("coding.dev"),fixture="legacy").let { (data,calls) ->
+                assertEquals(listOf("agent list","pane list","tab list","workspace list")
                     .map {"--session coding.dev $it"},calls)
                 assertEquals("Codex · 1",TuiAgents.parse(data).single().name)
             }
@@ -451,14 +457,15 @@ class TuiAgentsTest {
                 printf '%s\n' "${'$'}@"
             """.trimIndent()+"\n")
             assertTrue(app.setExecutable(true))
-            fun run(command:String,version:String="herdr 0.9.5"):Pair<Int,List<String>> {
-                val pb=ProcessBuilder("/bin/sh","-c",command).redirectErrorStream(true)
-                pb.environment().apply {
-                    put("PATH",root.resolve("no-path").path)
-                    put("HOME",root.path)
-                    put("FIXTURE_VERSION",version)
+            fun run(command:RemoteCommand,version:String="herdr 0.9.5"):Pair<Int,List<String>> {
+                val process=startRemote(command) {
+                    it.redirectErrorStream(true)
+                    it.environment().apply {
+                        put("PATH",root.resolve("no-path").path)
+                        put("HOME",root.path)
+                        put("FIXTURE_VERSION",version)
+                    }
                 }
-                val process=pb.start()
                 assertTrue(process.waitFor(3,TimeUnit.SECONDS))
                 return process.exitValue() to process.inputStream.bufferedReader().readLines()
             }
@@ -490,6 +497,32 @@ class TuiAgentsTest {
         assertTrue(target.isAvailable(profile,false,"","office"))
         assertFalse(target.isAvailable(profile,false,""))
         assertFalse(target.isAvailable(profile,false,"","home"))
+    }
+
+    @Test fun classifiesARefusedAttachByExitStatusWhenThePtyDropsTheMarker() {
+        // A PTY can merge the gate's stderr marker into stdout, leaving stderr empty.
+        assertTrue(TuiAgents.attachFailure(ByteArray(0),TuiAgents.UNSUPPORTED_ATTACH_EXIT)
+            .orEmpty().contains("0.9.5"))
+        // A specific Herdr diagnostic still wins over the bare status.
+        assertTrue(TuiAgents.attachFailure(
+            "terminal attach failed: terminal term_abc already has an attached client".toByteArray(),
+            TuiAgents.UNSUPPORTED_ATTACH_EXIT,
+        ).orEmpty().contains("No takeover was attempted."))
+        // Ordinary failures stay unclassified.
+        assertNull(TuiAgents.attachFailure(ByteArray(0)))
+        assertNull(TuiAgents.attachFailure("Error: Not a tty".toByteArray(),1))
+    }
+
+    @Test fun aRefusedRemoteAttachKeepsTheVersionErrorEvenBeforeTheSshChannelCloses() {
+        val empty=ByteArray(0)
+        val version=TuiAgents.attachFailure(empty,TuiAgents.UNSUPPORTED_ATTACH_EXIT)
+        assertNotNull(version)
+        assertEquals(version,TuiAgents.stagedAttachFailure(empty,TuiAgents.UNSUPPORTED_ATTACH_EXIT,
+            remote=true,noFrameByDeadline=true))
+        assertEquals(version,TuiAgents.stagedAttachFailure("HERDR_POCKET_UNSUPPORTED_DIRECT_ATTACH".toByteArray(),
+            null,remote=true,noFrameByDeadline=true))
+        assertTrue(TuiAgents.stagedAttachFailure(empty,null,remote=true,noFrameByDeadline=true).contains("in time"))
+        assertTrue(TuiAgents.stagedAttachFailure(empty,255,remote=true,noFrameByDeadline=true).contains("Unable to connect"))
     }
 
     @Test fun agentOwnershipAndUnavailableServerHaveSafeDiagnostics() {

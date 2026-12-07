@@ -95,6 +95,31 @@ class TuiMutationsTest {
         assertTrue(TuiMutations.workspaceChoices("not a snapshot").isEmpty())
     }
 
+
+    @Test fun tabAndPaneRenameLabelsReachTheCliExactlyThroughStdin() {
+        val root=Files.createTempDirectory("herdr rename label").toFile()
+        try {
+            val cli=root.resolve(".local/bin/herdr")
+            checkNotNull(cli.parentFile).mkdirs()
+            cli.writeText("#!/bin/sh\nprintf '%s\\0' \"\$@\"\n")
+            assertTrue(cli.setExecutable(true))
+            fun arguments(command:RemoteCommand):List<String> {
+                val proc=startRemote(command) {
+                    it.environment()["HOME"]=root.path
+                    it.environment()["PATH"]=root.resolve("no-path").path
+                }
+                assertTrue(proc.waitFor(3,TimeUnit.SECONDS))
+                assertEquals(0,proc.exitValue())
+                return proc.inputStream.readBytes().toString(Charsets.UTF_8)
+                    .split('\u0000').dropLastWhile {it.isEmpty()}
+            }
+            val label="Don's build"
+            assertEquals("/bin/sh -s",TuiMutations.renamePane(loc,label,null).command)
+            assertEquals(listOf("pane","rename","w1:p2",label),arguments(TuiMutations.renamePane(loc,label,null)))
+            assertEquals(listOf("tab","rename","w1:t3",label),arguments(TuiMutations.renameTarget(loc,TuiMutations.RenameTarget.TAB,label,null)))
+        } finally {root.deleteRecursively()}
+    }
+
     @Test fun workspaceCreationKeepsNamedSessionAndDoesNotSpawnAnAgentOrStealFocus() {
         val root=Files.createTempDirectory("herdr friendly name").toFile()
         try {
@@ -102,11 +127,12 @@ class TuiMutationsTest {
             checkNotNull(cli.parentFile).mkdirs()
             cli.writeText("#!/bin/sh\nif [ \"\$1\" = '--version' ]; then printf '%s\\n' 'herdr 0.9.5'; else printf '%s\\n' \"\$@\"; fi\n")
             assertTrue(cli.setExecutable(true))
-            fun run(cmd:String):List<String> {
-                val p=ProcessBuilder("/bin/sh","-c",cmd).redirectErrorStream(true)
-                p.environment()["HOME"]=root.path
-                p.environment()["PATH"]=root.resolve("no-path").path
-                val proc=p.start()
+            fun run(cmd:RemoteCommand):List<String> {
+                val proc=startRemote(cmd) {
+                    it.redirectErrorStream(true)
+                    it.environment()["HOME"]=root.path
+                    it.environment()["PATH"]=root.resolve("no-path").path
+                }
                 assertTrue(proc.waitFor(3,TimeUnit.SECONDS))
                 assertEquals(0,proc.exitValue())
                 return proc.inputStream.bufferedReader().readLines()
