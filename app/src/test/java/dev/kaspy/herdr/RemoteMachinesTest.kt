@@ -28,10 +28,9 @@ class RemoteMachinesTest {
 
     @Test fun olderSnapshotsStayLocalAndEmptyCatalogsDoToo() {
         val snapshot = agentSnapshot("term_local", "w", "Local agent")
-        assertTrue(TuiAgents.machines(snapshot).isEmpty())
+        assertNull(RemoteMachines.parseCatalog(snapshot))
         assertNull(TuiAgents.parse(snapshot).single().remoteMachine)
         assertEquals("term_local", TuiAgents.parse(snapshot).single().address)
-        assertTrue(TuiAgents.machines("[]").isEmpty())
         assertTrue(checkNotNull(RemoteMachines.parseCatalog("[]")).isEmpty())
         assertNull(RemoteMachines.parseCatalog("not json"))
     }
@@ -110,7 +109,7 @@ class RemoteMachinesTest {
     @Test fun launchUsesSavedHostAndOnlyTheSelectedPane() {
         val online = sample(build, "Build", "dev@workbox", "default", RemoteConnection.ONLINE)
         val target = "ssh://dev@workbox:2222"
-        val named = online.copy(session = "agents", target = target)
+        val named = online.copy(session = "agents", target = "$target/")
         val address = "remote:$build:term_selected"
         val launch = remoteOpen(CoreSession(address, "Agent", "live", "Codex", null,remoteMachine = named))
         assertTrue(launch is RemoteOpen.Launch)
@@ -151,7 +150,7 @@ class RemoteMachinesTest {
             assertEquals(listOf("--session","default","terminal","attach","term_other"),
                 run(TuiAgents.remotePaneAttachCommand(online,"remote:$build:term_other")))
         } finally { dir.deleteRecursively() }
-        for (unsafe in listOf("-oProxyCommand=id","bad host","host;whoami","host$(id)"))
+        for (unsafe in listOf("-oProxyCommand=id","bad host","host;whoami","host$(id)","bare-host/","ssh://host/path","ssh://host//"))
             assertTrue(runCatching { TuiAgents.remotePaneAttachCommand(online.copy(target = unsafe),address) }.isFailure)
         for (invalid in listOf("term_selected","remote:$build:-term","remote:$build:remote:nested",
             "remote:${"f".repeat(32)}:term_selected"))
@@ -354,7 +353,7 @@ class RemoteMachinesTest {
     @Test fun sixtyFifthMachineDoesNotHideCatalogOrLocalRoster() {
         val ids = (0..64).map { "%032x".format(it) }
         val catalog = "[" + ids.map { machine(it, "Machine $it", "host-$it", enabled = true) }.joinToString(",") + "]"
-        assertEquals(ids, TuiAgents.machines(catalog).map { it.id })
+        assertEquals(ids, checkNotNull(RemoteMachines.parseCatalog(catalog)).map { it.id })
         val local = agentSnapshot("term_local", "w", "Local")
         assertEquals(listOf("term_local"), TuiAgents.parse(local).map { it.address })
     }
@@ -433,7 +432,7 @@ class RemoteMachinesTest {
                 assertTrue(catalog.waitFor(8, TimeUnit.SECONDS))
                 assertEquals(0, catalog.exitValue())
                 assertEquals(listOf(RemoteConnection.UNCHECKED, RemoteConnection.UNCHECKED, RemoteConnection.UNCHECKED),
-                    TuiAgents.machines(catalogOut.readText()).map { it.connection })
+                    checkNotNull(RemoteMachines.parseCatalog(catalogOut.readText())).map { it.connection })
                 assertFalse(root.resolve("calls").readText().contains("--machine"))
                 smallRun = probe(small, smallOut)
                 assertTrue(err.readText().ifEmpty { smallOut.readText().take(180) }, smallRun.waitFor(8, TimeUnit.SECONDS))
@@ -510,7 +509,7 @@ class RemoteMachinesTest {
             assertEquals(0, catalogRun.exitValue())
             val catalogData = catalogRun.inputStream.bufferedReader().readText()
             assertEquals(listOf("machine list --json"), calls.readLines())
-            val listed = TuiAgents.machines(catalogData)
+            val listed = checkNotNull(RemoteMachines.parseCatalog(catalogData))
             assertEquals(listOf(RemoteConnection.UNCHECKED, RemoteConnection.UNCHECKED, RemoteConnection.DISABLED),
                 listed.map { it.connection })
             assertEquals("Build } weird", listed[0].label)
@@ -551,7 +550,7 @@ class RemoteMachinesTest {
 
     private fun sample(
         id: String, label: String, target: String, session: String, connection: RemoteConnection,
-    ) = RemoteMachine(id, label, target, RemoteMachines.hostLabel(target), session, true, false, connection, 0)
+    ) = RemoteMachine(id, label, target, RemoteMachines.hostLabel(target), session, true, connection, 0)
 
     private fun machine(id: String, label: String, target: String, enabled: Boolean) =
         """{"id":"$id","label":"$label","target":"$target","session":"default","enabled":$enabled,"selected":false}"""

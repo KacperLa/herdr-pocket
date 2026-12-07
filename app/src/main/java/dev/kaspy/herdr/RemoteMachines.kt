@@ -30,7 +30,6 @@ data class RemoteMachine(
     val host: String,
     val session: String,
     val enabled: Boolean,
-    val selected: Boolean,
     val connection: RemoteConnection,
     val catalogIndex: Int,
     val stale: Boolean = false,
@@ -132,9 +131,8 @@ internal object RemoteMachines {
         val label = text(row.opt("label"), 128) ?: hostLabel(target).ifBlank { id }
         val session = text(row.opt("session"), 64) ?: "default"
         val enabled = if (row.has("enabled")) row.optBoolean("enabled") else true
-        val selected = row.optBoolean("selected", false)
         val connection = if (!enabled) RemoteConnection.DISABLED else RemoteConnection.UNCHECKED
-        return RemoteMachine(id, label, target, hostLabel(target), session, enabled, selected, connection, 0)
+        return RemoteMachine(id, label, target, hostLabel(target), session, enabled, connection, 0)
     }
 
     private fun text(value: Any?, limit: Int): String? =

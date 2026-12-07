@@ -114,20 +114,20 @@ internal object TuiAgents {
         require(machine.connection==RemoteConnection.ONLINE)
         require(remoteSessionMachineId(address)==machine.id)
         require(RemoteMachines.safeTarget(machine.target))
-        // Restrict the argument before it can reach OpenSSH config expansions.
-        require(Regex("(?:ssh://)?[A-Za-z0-9.@_:+\\[\\]-]+").matches(machine.target))
+        // OpenSSH accepts a single trailing slash on a URI, not on a bare host.
+        // Normalize it before applying the same restrictive character allowlist.
+        val target=if(machine.target.startsWith("ssh://")) machine.target.removeSuffix("/") else machine.target
+        require(Regex("(?:ssh://)?[A-Za-z0-9.@_:+\\[\\]-]+").matches(target))
         val pane=address.removePrefix("remote:${machine.id}:")
         val session=machine.session.also { require(parseSession(it)==it) }
         val destination=attachCommand(pane,session)
         check(destination.stdin==null)
         val args=listOf("-tt","-e","none","-a","-x","-o","ClearAllForwardings=yes",
             "-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
-            "-o","ConnectTimeout=10","-o","ConnectionAttempts=1","--",machine.target,destination.command)
+            "-o","ConnectTimeout=10","-o","ConnectionAttempts=1","--",target,destination.command)
         val relay="exec ssh " + args.joinToString(" ",transform=ShellCommand::quote)
         return RemoteCommand("/bin/sh -c " + ShellCommand.quote(relay))
     }
-
-    fun machines(catalog:String):List<RemoteMachine> = RemoteMachines.parseCatalog(catalog).orEmpty()
 
     fun parse(json:String):List<CoreSession> = parseSnapshot(json)
 

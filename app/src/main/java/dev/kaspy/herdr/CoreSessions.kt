@@ -132,16 +132,7 @@ internal fun remoteSessionMachineId(address:String):String? {
     return id.takeIf {it.length==32 && it.all {it in '0'..'9' || it in 'a'..'f'} && rest.substring(split+1).isNotEmpty()}
 }
 
-/**
- * Agent Details for a remote launch come from that machine's snapshot.
- * [snapshot] is the body of [agentDetailsCommand], never the local roster.
- * The returned row keeps the namespaced address so it still matches the open terminal.
- */
-internal fun agentDetailsCommand(address:String,session:String?):RemoteCommand {
-    val machine=remoteSessionMachineId(address)
-    return if(machine!=null) TuiAgents.probeCommand(machine) else TuiAgents.listCommand(session)
-}
-
+/** Maps the selected pane from its machine's snapshot back to its namespaced roster address. */
 internal fun agentDetailsRow(address:String,snapshot:String):CoreSession? {
     val machine=remoteSessionMachineId(address)
     val rows=TuiAgents.parse(snapshot)

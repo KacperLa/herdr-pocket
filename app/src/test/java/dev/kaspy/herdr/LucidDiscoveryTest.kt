@@ -95,7 +95,7 @@ class LucidDiscoveryTest {
         val local=CoreSession("term-a","Lucid","live","",null,tuiLocation=pane,isAgent=false)
         val machine=RemoteMachine(
             "0123456789abcdef0123456789abcdef","Build","dev@workbox","workbox","default",
-            true,false,RemoteConnection.ONLINE,0)
+            true,RemoteConnection.ONLINE,0)
         val remote=local.copy(address="remote:${machine.id}:term-a",name="shell",remoteMachine=machine)
         val key=checkNotNull(lucidPaneIndex("work",pane.paneId))
         val discovery=LucidDiscovery.Complete(indexed=mapOf(key to listOf("/indexed.sock")))

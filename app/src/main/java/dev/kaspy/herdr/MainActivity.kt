@@ -1219,7 +1219,6 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     private var remoteProbeGeneration=0
     internal var activeRemoteSession by mutableStateOf(false)
         private set
-    private var pendingRemoteLaunch:RemoteCommand?=null
     private data class CoreShellCreate(val name:String,val readingRoster:Boolean=false)
     private var coreShellCreate:CoreShellCreate?=null
     private var switchingNewTerminal=false
@@ -1261,7 +1260,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     private var initialTerminalOpening by mutableStateOf<TerminalOpeningUi?>(null)
 
     internal val terminalOpening:TerminalOpeningUi? get() {
-        if(switchOperation!=null) switchCandidate?.let {return TerminalOpeningUi(it.name,agentChrome=true,remote=pendingRemoteLaunch!=null)}
+        if(switchOperation!=null) switchCandidate?.let {return TerminalOpeningUi(it.name,agentChrome=true,remote=it.remoteMachine!=null)}
         return initialTerminalOpening.takeIf {busy && !terminalVisible}
     }
 
@@ -1785,14 +1784,14 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                         AgentSelection.SWITCH -> Unit
                     }
                 } else if(session !in switchSessions || session.state!="live") return
-                startTerminalSwitch(session,remoteCommand=open.command)
+                startTerminalSwitch(session,remote=open.command)
                 return
             }
             null -> Unit
         }
         if(showSessionPicker) {
             if(session in switchSessions && session.state=="live") {
-                if(ssh.hasIdleTransport()) attachFromColdRoster(session)
+                if(ssh.hasIdleTransport()) startTerminalSwitch(session)
                 else connect(attach=session,pinnedOnly=true,backend=listedBackend,tuiSessionName=listedTuiSession)
             }
             return
@@ -1886,31 +1885,6 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         return lease.takeIf {it.config==SshConfig(endpoint.host,endpoint.port,user.trim(),storedPin)}
     }
 
-    private fun attachFromColdRoster(session:CoreSession,newlyCreated:Boolean=false) {
-        val lease=coldRosterLease() ?: return
-        val remote=pendingRemoteLaunch
-        val command=remote ?: listedBackend.attachCommand(session.address,listedTuiSession)
-        val operation=ssh.switchPty(command,cols,rows,tui=remote==null && listedBackend==AgentBackend.TUI,
-            remote=remote!=null)
-        if(operation==null) {
-            pendingRemoteLaunch=null
-            switchMessage=if(newlyCreated) "The shell was created but did not open. Refresh to find it."
-                else "The SSH connection is not ready. Refresh and try again."
-            return
-        }
-        resume=ResumeTarget(lease.config,lease.key.copyOf(),lease.passphrase?.copyOf(),command,session.address,
-            listedBackend,listedTuiSession)
-        coldAttach=true
-        switchingNewTerminal=newlyCreated
-        switchCandidate=session
-        switchMessage="Opening ${session.name}…"
-        beginSwitch(operation) { result -> when(result) {
-            is SshOperationResult.Switched -> acceptSwitch()
-            is SshOperationResult.Failed -> switchFailed(operation,result.message)
-            is SshOperationResult.Listed -> Unit
-        } }
-    }
-
     private fun clearColdAttach() {
         if(!coldAttach) return
         coldAttach=false
@@ -1920,39 +1894,51 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         switchOperation=null
     }
 
-    private fun startTerminalSwitch(session:CoreSession,newlyCreated:Boolean=false,remoteCommand:RemoteCommand?=null) {
+    private fun startTerminalSwitch(session:CoreSession,newlyCreated:Boolean=false,remote:RemoteCommand?=null) {
+        // Cold and warm selections share operation admission and cancellation.
+        // The command belongs to this selection, never to the roster or next tap.
+        val cold=showSessionPicker
+        val lease=if(cold) coldRosterLease() ?: run {
+            switchMessage="The SSH connection is not ready. Refresh and try again."
+            return
+        } else null
+        val current=if(!cold) resume ?: return else null
+        val backend=current?.backend ?: listedBackend
+        val tuiSession=if(cold) listedTuiSession else current?.tuiSession
+        val command=remote ?: backend.attachCommand(session.address,tuiSession)
         cancelRemoteProbes()
         releaseRosterRead()
         rosterLoad.cancelCatalog()
         clearRemoteAttachNotice()
-        pendingRemoteLaunch=remoteCommand
-        if(showSessionPicker) {attachFromColdRoster(session,newlyCreated);return}
-        val target=resume ?: return
-        switchCandidate=session
-        switchingNewTerminal=newlyCreated
-        switchMessage="Opening ${session.name}…"
-        val command=remoteCommand ?: target.backend.attachCommand(session.address,target.tuiSession)
-        val operation=ssh.switchPty(command,cols,rows,tui=remoteCommand==null && target.backend==AgentBackend.TUI,
-            remote=remoteCommand!=null)
+        val operation=ssh.switchPty(command,cols,rows,tui=remote==null && backend==AgentBackend.TUI,
+            remote=remote!=null)
         if(operation==null) {
-            pendingRemoteLaunch=null
-            switchCandidate=null
-            switchingNewTerminal=false
-            switchMessage=if(newlyCreated) "The shell was created but did not open. Refresh to find it. Your current terminal is unchanged."
-                else "Could not start the switch. Your current terminal is unchanged."
+            switchMessage=when {
+                newlyCreated && cold -> "The shell was created but did not open. Refresh to find it."
+                newlyCreated -> "The shell was created but did not open. Refresh to find it. Your current terminal is unchanged."
+                cold -> "The SSH connection is not ready. Refresh and try again."
+                else -> "Could not start the switch. Your current terminal is unchanged."
+            }
             if(showAgentSwitcher) pumpRemoteProbes()
             return
         }
+        if(lease!=null) {
+            resume=ResumeTarget(lease.config,lease.key.copyOf(),lease.passphrase?.copyOf(),command,session.address,
+                backend,tuiSession)
+            coldAttach=true
+        }
+        switchCandidate=session
+        switchingNewTerminal=newlyCreated
+        switchMessage="Opening ${session.name}…"
         beginSwitch(operation) { result -> when(result) {
-            is SshOperationResult.Switched -> acceptSwitch()
+            is SshOperationResult.Switched -> acceptSwitch(command,remote!=null)
             is SshOperationResult.Failed -> switchFailed(operation,result.message)
             is SshOperationResult.Listed -> Unit
         } }
     }
 
     private fun switchFailed(id:Long,message:String) {
-        if(pendingRemoteLaunch!=null) remoteAttachFailure=message
-        pendingRemoteLaunch=null
+        if(switchCandidate?.remoteMachine!=null) remoteAttachFailure=message
         clearColdAttach()
         if(switchOperation==id) switchOperation=null
         switchCandidate=null
@@ -2196,7 +2182,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         clearRemoteAttachNotice()
     }
 
-    private fun acceptSwitch() {
+    private fun acceptSwitch(command:RemoteCommand,remote:Boolean) {
         val selected=switchCandidate ?: return
         val target=resume ?: return
         if(coldAttach) {
@@ -2209,17 +2195,15 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             terminalVisible=true
             status=ConnectionStatus.Terminal
         }
-        val remote=pendingRemoteLaunch
-        pendingRemoteLaunch=null
-        target.command=remote ?: target.backend.attachCommand(selected.address,target.tuiSession)
+        target.command=command
         target.address=selected.address
         target.retries=0
         listErrors.reset()
         activeCoreAddress=selected.address
-        activeRemoteSession=remote!=null
+        activeRemoteSession=remote
         displayedPty=ssh.terminalIdentity()
         val openedName=selected.name
-        if(remote==null) {
+        if(!remote) {
             reconnectTarget=reconnectTarget?.copy(mode=ReconnectMode.AgentSession(true,selected.address,target.backend,target.tuiSession))
             authenticatedWatchTerminal=target.takeIf {displayedPty!=null && it.backend==AgentBackend.TUI}
             val endpoint=HostEndpoint.parse(target.config.host,target.config.port.toString())
@@ -2240,7 +2224,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
 
     private var resume:ResumeTarget?=null
-    private fun clearResume() {initialTerminalOpening=null;coldAttach=false;dismissAgentMenu();authenticatedWatchTerminal=null;activeRemoteSession=false;pendingRemoteLaunch=null;watchStartGate.reset();resume?.clear();resume=null;activeCoreAddress=null;displayedPty=null;terminalMouse.reset();clearAgentSwitcher()}
+    private fun clearResume() {initialTerminalOpening=null;coldAttach=false;dismissAgentMenu();authenticatedWatchTerminal=null;activeRemoteSession=false;watchStartGate.reset();resume?.clear();resume=null;activeCoreAddress=null;displayedPty=null;terminalMouse.reset();clearAgentSwitcher()}
     private fun returnToRosterAfterTerminalEnded(event:SshSession.Event.TerminalEnded) {
         val target=resume ?: return
         if((displayedPty!=null && displayedPty!==event.channel) || !ssh.hasIdleTransport()) return
@@ -2382,11 +2366,11 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
             }
             is SshSession.Event.OperationList -> sshOperations.handle(event.id,SshOperationResult.Listed(event))
             is SshSession.Event.OperationSwitched -> sshOperations.handle(event.id,SshOperationResult.Switched(event))
-            is SshSession.Event.OperationPreview -> if (switchOperation==event.id && pendingRemoteLaunch!=null) {
+            is SshSession.Event.OperationPreview -> if (switchOperation==event.id && switchCandidate?.remoteMachine!=null) {
                 remoteAttachPreview=event.text
             }
             is SshSession.Event.OperationFailed -> {
-                if (switchOperation==event.id && pendingRemoteLaunch!=null && event.preview.isNotEmpty())
+                if (switchOperation==event.id && switchCandidate?.remoteMachine!=null && event.preview.isNotEmpty())
                     remoteAttachPreview=event.preview
                 sshOperations.handle(event.id,SshOperationResult.Failed(event.message,event.tooLarge))
             }

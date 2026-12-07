@@ -155,12 +155,6 @@ class TuiRosterLoadTest {
     @Test fun remoteDetailsReadTheMachineSnapshotRatherThanTheLocalRoster() {
         val id = "a".repeat(32)
         val address = "remote:$id:term_same"
-        val command = agentDetailsCommand(address, "coding")
-        val script = command.stdin?.toString(Charsets.UTF_8) ?: command.command
-        assertTrue(script.contains("--machine"))
-        assertTrue(script.contains(id))
-        assertTrue(script.contains("api"))
-        assertFalse(script.contains("agent list") || script.contains("'agent'"))
         val local = """{"result":{"type":"session_snapshot","snapshot":{"agents":[{"terminal_id":"term_same","name":"Local","agent":"codex"}]}}}"""
         val remote = """{"result":{"type":"session_snapshot","snapshot":{"agents":[{"terminal_id":"term_same","name":"Remote Codex","agent":"codex"}]}}}"""
         val row = checkNotNull(agentDetailsRow(address, remote))
@@ -175,7 +169,11 @@ class TuiRosterLoadTest {
         assertTrue(TuiRosterLoad(transport).readRemote(id, onSnapshot = { opened = it }, onFailure = { fail("remote read failed") }))
         assertEquals("Remote Codex", agentDetailsRow(address, opened)?.name)
         assertEquals(1, transport.commands.size)
-        assertTrue(transport.commands.single().contains(id))
+        val script = transport.commands.single()
+        assertTrue(script.contains("--machine"))
+        assertTrue(script.contains(id))
+        assertTrue(script.contains("api"))
+        assertFalse(script.contains("'agent'"))
     }
 
     private class ScriptedTransport(private val results: List<SshOperationResult>) : TuiCommandTransport {

@@ -196,11 +196,11 @@ class TuiAgentsTest {
             run(TuiAgents.listCommand()).let { (data,calls) ->
                 assertEquals(listOf("api snapshot"),calls)
                 assertTrue(TuiAgents.parse(data).isEmpty())
-                assertTrue(TuiAgents.machines(data).isEmpty())
+                assertNull(RemoteMachines.parseCatalog(data))
             }
             run(TuiAgents.catalogCommand()).let { (data,calls) ->
                 assertEquals(listOf("machine list --json"),calls)
-                assertTrue(TuiAgents.machines(data).isEmpty())
+                assertEquals(emptyList<RemoteMachine>(), RemoteMachines.parseCatalog(data))
             }
             run(TuiAgents.listCommand("coding.dev")).let { (data,calls) ->
                 assertEquals(listOf("--session coding.dev api snapshot"),calls)
