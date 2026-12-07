@@ -779,8 +779,7 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                 // SSH exec acknowledgement and raw-mode setup do not confirm that
                 // Herdr granted this attachment. Keep the old PTY until a complete
                 // first TUI repaint arrives. A remote launch waits for that same
-                // frame, or for an SSH sign-in prompt, and never uses the short
-                // Core grace period. Core itself keeps that grace period.
+                // frame, channel exit, or the deadline instead of Core's short grace period.
                 val waitForFrame = operation.tui || operation.remote
                 val waitMs = when {
                     operation.remote -> REMOTE_TUI_READY_TIMEOUT_MS
@@ -789,15 +788,15 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                 }
                 val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMs)
                 while (operationActive(attempt, operation) && channel.isConnected &&
-                    !operation.overflow &&
+                    channel.exitStatus < 0 && !operation.overflow &&
                     !(waitForFrame && operation.frameReady) &&
                     System.nanoTime() < end) Thread.sleep(15)
                 val old = synchronized(attempt.outputOrder) {
                     val previous = synchronized(lock) {
                         val blocked = waitForFrame && !operation.frameReady
                         if (active !== attempt || attempt.ending || attempt.switchOperation !== operation ||
-                            operation.canceled || !session.isConnected || !channel.isConnected || operation.overflow ||
-                            blocked
+                            operation.canceled || !session.isConnected || !channel.isConnected || channel.exitStatus >= 0 ||
+                            operation.overflow || blocked
                         ) null else {
                             val previous = attempt.channel
                             if (previous == null) attempt.desiredSize = switchSize
@@ -821,20 +820,11 @@ class SshSession(private val onEvent: (Long, Event) -> Unit) : AutoCloseable {
                     runCatching { old?.disconnect() }
                 } else {
                     val exitStatus = channel.exitStatus.takeIf { it >= 0 }
-                    val attachFailure = if (operation.tui || operation.remote) synchronized(attempt.outputOrder) {
-                        TuiAgents.attachFailure(operation.stderr.toByteArray(), exitStatus)
-                    } else null
-                    val remoteFailure = when {
-                        operation.remote && channel.isConnected && !operation.overflow && !operation.frameReady ->
-                            "The remote pane did not open in time. Check that the first host can SSH to the destination without a prompt."
-                        operation.remote -> attachFailure
-                            ?: "Unable to connect to the remote pane. Check that the first host can SSH to the destination without a prompt."
-                        else -> null
-                    }
-                    val detail = remoteFailure ?: attachFailure ?: if(operation.tui && channel.isConnected &&
-                        !operation.overflow && !operation.frameReady
-                    ) "Herdr did not send its first screen in time. Check the host's Herdr TUI version."
-                    else "Could not attach the selected agent."
+                    val detail = if (operation.tui || operation.remote) synchronized(attempt.outputOrder) {
+                        TuiAgents.stagedAttachFailure(operation.stderr.toByteArray(), exitStatus,
+                            remote = operation.remote,
+                            noFrameByDeadline = channel.isConnected && !operation.overflow && !operation.frameReady)
+                    } else "Could not attach the selected agent."
                     result = Event.OperationFailed(operation.id,
                         if (attempt.channel == null) detail else "$detail The previous terminal was kept.",
                         preview = synchronized(attempt.outputOrder) { operation.preview() })

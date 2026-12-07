@@ -311,7 +311,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
 
     internal fun chooseLucidOrTerminal(session:CoreSession) {
         if(switchBusy || checkingLucid || !showAgentSwitcher || sshNavigation!=SshNavigation.Session) return
-        clearRemoteAttachNotice()
+        clearTerminalAttachNotice()
         if(session.remoteMachine!=null) {chooseAgent(session);return}
         val requested=session.tuiLocation
         if(requested==null || !switchingTuiAgents) {chooseAgent(session);return}
@@ -1238,12 +1238,12 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     private var tuiWork:TuiRosterWork?=null
     internal var remoteAttachPreview by mutableStateOf("")
         private set
-    internal var remoteAttachFailure by mutableStateOf<String?>(null)
+    internal var terminalAttachFailure by mutableStateOf<String?>(null)
         private set
 
-    private fun clearRemoteAttachNotice() {
+    private fun clearTerminalAttachNotice() {
         remoteAttachPreview=""
-        remoteAttachFailure=null
+        terminalAttachFailure=null
     }
     var switchMessage by mutableStateOf("")
         private set
@@ -1656,7 +1656,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshAgents():Boolean {
         if(!canRefreshAgents || checkingLucid) return false
-        clearRemoteAttachNotice()
+        clearTerminalAttachNotice()
         cancelRemoteProbes()
         lucidRetryTarget=null
         prefetchLucid()
@@ -1765,7 +1765,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     fun chooseAgent(session:CoreSession) {
         lucidRosterRecovery=null
         if(!showAgentSwitcher || switchBusy) return
-        clearRemoteAttachNotice()
+        clearTerminalAttachNotice()
         when(val open=remoteOpen(session)) {
             is RemoteOpen.Unavailable -> {switchMessage=open.message;return}
             is RemoteOpen.Launch -> {
@@ -1909,7 +1909,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         cancelRemoteProbes()
         releaseRosterRead()
         rosterLoad.cancelCatalog()
-        clearRemoteAttachNotice()
+        clearTerminalAttachNotice()
         val operation=ssh.switchPty(command,cols,rows,tui=remote==null && backend==AgentBackend.TUI,
             remote=remote!=null)
         if(operation==null) {
@@ -1938,7 +1938,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun switchFailed(id:Long,message:String) {
-        if(switchCandidate?.remoteMachine!=null) remoteAttachFailure=message
+        if(switchCandidate?.remoteMachine!=null) terminalAttachFailure=message
         clearColdAttach()
         if(switchOperation==id) switchOperation=null
         switchCandidate=null
@@ -2114,7 +2114,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                 if(!ssh.cancelOperation(operation)) return
                 sshOperations.take(operation)
                 clearColdAttach()
-                clearRemoteAttachNotice()
+                clearTerminalAttachNotice()
                 switchMessage=""
                 return
             }
@@ -2179,7 +2179,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         tuiWork=null
         nextRosterNotice=null
         switchMessage=""
-        clearRemoteAttachNotice()
+        clearTerminalAttachNotice()
     }
 
     private fun acceptSwitch(command:RemoteCommand,remote:Boolean) {
@@ -2231,10 +2231,15 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         // Keep credentials scoped to the existing verified host and named Herdr session.
         val lease=RosterWatchLease(target.config,target.tuiSession,target.key.copyOf(),target.passphrase?.copyOf())
         val backend=target.backend
+        // Managed SSH keeps the first host alive and delivers TerminalEnded,
+        // not Closed. The PTY can hide the marker, so use the exit status.
+        val versionError=if(backend==AgentBackend.TUI && event.exitStatus==TuiAgents.UNSUPPORTED_ATTACH_EXIT)
+            TuiAgents.attachFailure(ByteArray(0),event.exitStatus) else null
         clearRosterWatchLease()
         finishStartup()
         clearPendingSave()
         clearResume()
+        terminalAttachFailure=versionError
         replaceEmulator()
         retainedTerminal=false
         clearRetainedOutput()
@@ -3741,7 +3746,7 @@ internal val pinnedStripArrangement = Arrangement.spacedBy(8.dp, Alignment.Cente
     var toolbarPx by remember {mutableIntStateOf(0)}
     val toolbarHeight=maxOf(64.dp,with(LocalDensity.current) {toolbarPx.toDp()})
     val fadeHeight=toolbarHeight+18.dp
-    val notice=agentRosterBanner(m.connectingRoster,m.checkingLucid,m.remoteAttachFailure ?: m.switchMessage)
+    val notice=agentRosterBanner(m.connectingRoster,m.checkingLucid,m.terminalAttachFailure ?: m.switchMessage)
     var noticePx by remember {mutableIntStateOf(0)}
     val noticeHeight=if(notice==null) 0.dp else with(LocalDensity.current) {noticePx.toDp()}
     val controlsBottom=toolbarHeight+noticeHeight
@@ -3892,7 +3897,7 @@ internal val pinnedStripArrangement = Arrangement.spacedBy(8.dp, Alignment.Cente
                             Text(notice,fontSize=16.sp,modifier=Modifier.weight(1f).semantics {liveRegion=LiveRegionMode.Polite})
                             if(m.checkingLucid || m.connectingRoster) CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
                         }
-                        if(m.remoteAttachFailure!=null && m.remoteAttachPreview.isNotBlank()) TextButton(onClick={showRemoteAttachOutput=true}) {
+                        if(m.terminalAttachFailure!=null && m.remoteAttachPreview.isNotBlank()) TextButton(onClick={showRemoteAttachOutput=true}) {
                             Text("Show SSH output")
                         }
                         if(m.canRetryLucid) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {

@@ -399,6 +399,18 @@ internal object TuiAgents {
         }
     }
 
+    internal fun stagedAttachFailure(
+        stderr:ByteArray, exitStatus:Int?, remote:Boolean, noFrameByDeadline:Boolean,
+    ):String = attachFailure(stderr,exitStatus) ?: when {
+        remote && noFrameByDeadline && exitStatus==null ->
+            "The remote pane did not open in time. Check that the first host can SSH to the destination without a prompt."
+        remote ->
+            "Unable to connect to the remote pane. Check that the first host can SSH to the destination without a prompt."
+        noFrameByDeadline && exitStatus==null ->
+            "Herdr did not send its first screen in time. Check the host's Herdr TUI version."
+        else -> "Could not attach the selected agent."
+    }
+
     /** One saved machine probe: `herdr --machine <id> api snapshot`. The id is a catalog profile id. */
     fun probeCommand(id:String):RemoteCommand {
         require(Regex("[0-9a-f]{32}").matches(id))

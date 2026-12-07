@@ -513,6 +513,18 @@ class TuiAgentsTest {
         assertNull(TuiAgents.attachFailure("Error: Not a tty".toByteArray(),1))
     }
 
+    @Test fun aRefusedRemoteAttachKeepsTheVersionErrorEvenBeforeTheSshChannelCloses() {
+        val empty=ByteArray(0)
+        val version=TuiAgents.attachFailure(empty,TuiAgents.UNSUPPORTED_ATTACH_EXIT)
+        assertNotNull(version)
+        assertEquals(version,TuiAgents.stagedAttachFailure(empty,TuiAgents.UNSUPPORTED_ATTACH_EXIT,
+            remote=true,noFrameByDeadline=true))
+        assertEquals(version,TuiAgents.stagedAttachFailure("HERDR_POCKET_UNSUPPORTED_DIRECT_ATTACH".toByteArray(),
+            null,remote=true,noFrameByDeadline=true))
+        assertTrue(TuiAgents.stagedAttachFailure(empty,null,remote=true,noFrameByDeadline=true).contains("in time"))
+        assertTrue(TuiAgents.stagedAttachFailure(empty,255,remote=true,noFrameByDeadline=true).contains("Unable to connect"))
+    }
+
     @Test fun agentOwnershipAndUnavailableServerHaveSafeDiagnostics() {
         assertTrue(TuiAgents.attachFailure(
             "herdr: server shut down: terminal attach failed: terminal term_abc already has an attached client; retry with --takeover".toByteArray(),
