@@ -106,7 +106,17 @@ class RemoteMachinesTest {
         assertTrue(rosterMachineGroups(emptyList(), listed, "", SpaceStatusFilter.ALL).any { it.title == "M8" })
     }
 
-    @Test fun launchUsesSavedHostAndOnlyTheSelectedPane() {
+    @Test fun launchUsesSavedHostAndOnlyTheSelectedPane() = checkRemoteLaunch("/bin/sh", "/bin/sh")
+
+    @Test fun remoteLaunchWithFishOnBothHosts() {
+        val fish=fishPath()
+        org.junit.Assume.assumeTrue("fish is not on PATH",fish!=null)
+        checkRemoteLaunch(fish!!,fish)
+        checkRemoteLaunch("/bin/sh",fish)
+        checkRemoteLaunch(fish,"/bin/sh")
+    }
+
+    private fun checkRemoteLaunch(firstShell:String,destinationShell:String) {
         val online = sample(build, "Build", "dev@workbox", "default", RemoteConnection.ONLINE)
         val target = "ssh://dev@workbox:2222"
         val named = online.copy(session = "agents", target = "$target/")
@@ -125,7 +135,7 @@ class RemoteMachinesTest {
                     printf '%s\n' "$1"
                     shift
                 done > "${'$'}POCKET_SSH_ARGS"
-                exec /bin/sh -c "$1"
+                exec "${'$'}POCKET_DESTINATION_SHELL" -c "$1"
             """.trimIndent() + "\n")
             herdr.writeText("""#!/bin/sh
                 if [ "$1" = --version ]; then echo 'herdr 0.9.5'; exit; fi
@@ -134,13 +144,17 @@ class RemoteMachinesTest {
             check(ssh.setExecutable(true) && herdr.setExecutable(true))
             val argsFile=dir.resolve("args")
             fun run(command:RemoteCommand):List<String> {
-                val p=ProcessBuilder("/bin/sh","-c",command.command).redirectErrorStream(true).also {
+                val p=ProcessBuilder(firstShell,"-c",command.command).also {
                     it.environment()["PATH"]=dir.path+":/usr/bin:/bin"
                     it.environment()["POCKET_SSH_ARGS"]=argsFile.path
+                    it.environment()["POCKET_DESTINATION_SHELL"]=destinationShell
+                    it.environment()["HOME"]=dir.path
+                    it.environment()["XDG_CONFIG_HOME"]=dir.path
+                    it.environment()["XDG_DATA_HOME"]=dir.path
                 }.start()
                 check(p.waitFor(5,java.util.concurrent.TimeUnit.SECONDS))
                 val output=p.inputStream.bufferedReader().readLines()
-                assertEquals(output.toString(),0,p.exitValue())
+                assertEquals(p.errorStream.bufferedReader().readText(),0,p.exitValue())
                 return output
             }
             assertEquals(listOf("--session","agents","terminal","attach","term_selected"),run(cmd))

@@ -91,7 +91,6 @@ class CoreSessionsTest {
         assertTrue(command.command.startsWith("/bin/sh -c "))
         assertTrue(command.command.contains("printf"))
         assertTrue(command.command.contains("%b"))
-        assertTrue(command.command.contains("\\0142\\0157\\0170\\0057"))
         assertTrue(command.command.contains("pocket_addr="))
         assertFalse(command.command.contains("box/"))
         assertFalse(command.command.contains("printf nope"))

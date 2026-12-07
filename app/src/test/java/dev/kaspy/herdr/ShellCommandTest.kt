@@ -132,6 +132,27 @@ class ShellCommandTest {
         } finally {process.destroyForcibly()}
     }
 
+    @Test fun fishPtyPreservesShellSensitiveArgsAndTerminalInput() = withFixture { _, home ->
+        val fish=fishPath()
+        assumeTrue("fish is not on PATH",fish!=null)
+        val stub=File(home,".local/bin/fixture")
+        stub.parentFile.mkdirs()
+        stub.writeText("#!/bin/sh\nIFS= read -r line\nprintf '%s\\0' \"\$@\" \"\$line\"\n")
+        assertTrue(stub.setExecutable(true))
+        val argv=listOf("it's","ends with \\","two \\\\ backslashes","λ","\$HOME")
+        val command=ShellCommand.exec(cli,argv,viaStdin=false)
+        assertNull(command.stdin)
+        val process=ProcessBuilder(fish!!,"-c",command.command).apply {
+            environment()["HOME"]=home.absolutePath
+        }.start()
+        try {
+            process.outputStream.bufferedWriter().use {it.write("terminal input\n")}
+            assertTrue("fish command timed out",process.waitFor(5,TimeUnit.SECONDS))
+            assertEquals(process.errorStream.bufferedReader().readText(),0,process.exitValue())
+            assertEquals(argv+"terminal input",Result(0,process.inputStream.readBytes(),"").arguments())
+        } finally {process.destroyForcibly()}
+    }
+
     private fun withFixture(test:(File,File)->Unit) {
         val dir=Files.createTempDirectory("herdr-shell").toFile()
         try {test(File(dir,"path bin").apply {mkdir()},File(dir,"home with spaces").apply {mkdir()})}

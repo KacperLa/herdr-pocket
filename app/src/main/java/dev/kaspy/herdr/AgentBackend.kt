@@ -126,7 +126,7 @@ internal object TuiAgents {
             "-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
             "-o","ConnectTimeout=10","-o","ConnectionAttempts=1","--",target,destination.command)
         val relay="exec ssh " + args.joinToString(" ",transform=ShellCommand::quote)
-        return RemoteCommand("/bin/sh -c " + ShellCommand.quote(relay))
+        return ShellCommand.pty(relay)
     }
 
     fun parse(json:String):List<CoreSession> = parseSnapshot(json)

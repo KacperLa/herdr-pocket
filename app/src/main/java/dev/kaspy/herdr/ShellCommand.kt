@@ -35,7 +35,7 @@ internal class RemoteCli(
 /**
  * One SSH exec command. Non-PTY commands carry their script on stdin as
  * `/bin/sh -s`, so the account's login shell never re-parses it. A PTY needs
- * terminal input and tty echo, so it keeps `/bin/sh -c` with POSIX quoting and
+ * terminal input and tty echo, so it keeps `/bin/sh -c` with SSH-shell-safe quoting and
  * has no EOF delimiter to switch to stdin.
  */
 internal data class RemoteCommand(val command: String, val stdin: ByteArray? = null) {
@@ -49,6 +49,23 @@ internal data class RemoteCommand(val command: String, val stdin: ByteArray? = n
 internal object ShellCommand {
     /** The only POSIX single-quote implementation in the app. */
     fun quote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+
+    /**
+     * OpenSSH hands the command to the account's shell first. Fish interprets
+     * backslashes even in single quotes, unlike POSIX sh. Escape both quotes
+     * and backslashes outside single-quoted segments, where both agree.
+     */
+    fun pty(payload: String): RemoteCommand = RemoteCommand(buildString {
+        append("/bin/sh -c '")
+        for (character in payload) {
+            if (character == '\\' || character == '\'') {
+                append('\'').append('\\').append(character).append('\'')
+            } else {
+                append(character)
+            }
+        }
+        append('\'')
+    })
 
     /**
      * Byte-exact octal escapes for a value embedded in a PTY shell string.
@@ -91,7 +108,7 @@ internal object ShellCommand {
 
     private fun render(payload: String, viaStdin: Boolean): RemoteCommand =
         if (viaStdin) RemoteCommand("/bin/sh -s", payload.toByteArray(Charsets.UTF_8))
-        else RemoteCommand("/bin/sh -c " + quote(payload))
+        else pty(payload)
 
     private fun wrap(cli: RemoteCli, body: String, prelude: String?): String = buildString {
         append(cli.resolver).append('\n')
