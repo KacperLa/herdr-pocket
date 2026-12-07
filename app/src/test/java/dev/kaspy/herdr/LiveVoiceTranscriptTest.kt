@@ -4,6 +4,40 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LiveVoiceTranscriptTest {
+    @Test fun handoffOnlyIncludesConversationAfterLastConfirmedLucidMessage() {
+        val ledger=LiveDelegationLedger()
+        fun caller(id:String,text:String,start:Long,end:Long) {
+            ledger.accept(LiveVoiceProtocol.Event.InputTranscript(id,text,start,end))
+        }
+        fun voice(id:String,text:String,start:Long,end:Long) {
+            ledger.accept(LiveVoiceProtocol.Event.OutputTranscript(id,text,start,end))
+        }
+        fun handoff(id:String,time:Long)=checkNotNull(
+            ledger.accept(LiveVoiceProtocol.Event.Delegation(id,time)))
+
+        voice("greeting","How can I help?",100,200)
+        caller("first","Check the build.",300,400)
+        val first=handoff("one",450)
+        assertEquals(listOf("How can I help?"),first.snapshot?.context?.map {it.text})
+        ledger.markSent(first)
+
+        voice("reply","The release build passed.",500,600)
+        caller("busy","I mean the debug build.",650,700)
+        handoff("busy-delegation",750) // Pocket did not send this delegation.
+        voice("busy-reply","One moment.",800,900)
+        caller("next","How long did it take?",950,1000)
+        val next=handoff("two",1050)
+        assertEquals("How long did it take?",next.snapshot?.request)
+        assertEquals(listOf("The release build passed.","I mean the debug build.","One moment."),
+            next.snapshot?.context?.map {it.text})
+        ledger.markSent(next)
+
+        caller("third","Check the logs.",1100,1150)
+        val third=handoff("three",1200)
+        assertEquals(emptyList<LiveVoiceTranscript.Line>(),third.snapshot?.context)
+        assertEquals("Check the logs.",third.snapshot?.request)
+    }
+
     @Test fun transcriptFragmentsDoNotBypassPromptValidation() {
         val b=LiveVoiceTranscript()
         b.add(LiveVoiceProtocol.Event.InputTranscript("one","Check",100,200))

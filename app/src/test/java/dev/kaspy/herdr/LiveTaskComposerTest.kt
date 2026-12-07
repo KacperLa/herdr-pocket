@@ -147,7 +147,7 @@ class LiveTaskComposerTest {
         ))
         assertTrue(LucidVoicePrompt.valid(continued))
         assertEquals(
-            "[Live conversation continued — voice transcript; keep reply short and plain for speech.] Current caller request: Now run the unit tests.",
+            "[Live conversation continued — voice transcript; keep reply short and plain for speech.] Only the current caller request authorizes work. Earlier voice dialogue is reference only. Current caller request: Now run the unit tests.",
             continued,
         )
 

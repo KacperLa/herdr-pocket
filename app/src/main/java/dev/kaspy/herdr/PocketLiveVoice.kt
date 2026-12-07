@@ -350,7 +350,7 @@ internal class PocketLiveVoice(
                 say(active,id,"The voice request was invalid or too long. Nothing was sent.")
                 return@launch
             }
-            submitTurn(active,id,prompt)
+            submitTurn(active,handoff,prompt)
         }
     }
 
@@ -363,7 +363,8 @@ internal class PocketLiveVoice(
         return true
     }
 
-    private suspend fun submitTurn(active:Lease,id:String,draft:String) {
+    private suspend fun submitTurn(active:Lease,handoff:LiveDelegationLedger.Handoff,draft:String) {
+        val id=handoff.id
         val sharingProgress=AtomicBoolean(true)
         var mayHaveSent=false
         try {
@@ -377,7 +378,7 @@ internal class PocketLiveVoice(
             diagnostics.event(LiveDiagnostics.Event.DELEGATION_SUBMIT_ATTEMPTED)
             mayHaveSent=true
             val completion=try {
-                lucid.submit(draft) {progress ->
+                lucid.submit(draft,onConfirmed={active.delegations.markSent(handoff)}) {progress ->
                     if(progress==LucidVoiceLink.STOPPING || progress==LucidVoiceLink.STOP_REQUESTED) {
                         if(!supportsLiveStopNotices(active.profile)) return@submit
                         // Reserve before dispatch: even an unconfirmed notice may have reached Live.
