@@ -38,18 +38,6 @@ internal fun liveVoiceConnectionStatus(profile:LiveVoiceProfile,normalizedUrl:St
         LiveVoiceConnectionStatus.UNCHANGED else LiveVoiceConnectionStatus.READY
 }
 
-internal enum class LiveTaskSettingsStatus { INVALID_URL, INVALID_MODEL, MISSING_KEY, INVALID_KEY, UNCHANGED, READY }
-
-internal fun liveTaskSettingsStatus(
-    normalizedUrl:String?,model:String,key:String,hasSavedKey:Boolean,sameModel:Boolean,
-):LiveTaskSettingsStatus {
-    if(normalizedUrl==null) return LiveTaskSettingsStatus.INVALID_URL
-    if(!LiveTaskComposer.validModel(model)) return LiveTaskSettingsStatus.INVALID_MODEL
-    if(key.isEmpty() && !hasSavedKey) return LiveTaskSettingsStatus.MISSING_KEY
-    if(key.isNotEmpty() && !LiveVoiceProtocol.validBearer(key)) return LiveTaskSettingsStatus.INVALID_KEY
-    return if(key.isEmpty() && sameModel) LiveTaskSettingsStatus.UNCHANGED else LiveTaskSettingsStatus.READY
-}
-
 // GPT-Live accepts one commentary append per delegation, so interim stop notices
 // are sent only on FOSS-Live; terminal cancellation or reply still runs on all profiles.
 internal fun supportsLiveStopNotices(profile:LiveVoiceProfile)=profile==LiveVoiceProfile.FOSS_LIVE
@@ -113,43 +101,6 @@ internal class PocketLiveVoice(
     // The saved endpoint and selected protocol determine whether the toolbar can offer Start.
     val canStartFromDock:Boolean get() = endpoint!=null &&
         (profile==LiveVoiceProfile.RELAY_TICKET || prefs.getString("live_bearer",null)!=null)
-    var taskEndpoint by mutableStateOf(prefs.getString("live_task_endpoint",null)?.let(LiveTaskComposer::endpoint))
-        private set
-    var taskModel by mutableStateOf(prefs.getString("live_task_model","").orEmpty())
-        private set
-    private fun taskScope(url:String)="delegation composer\n$url"
-    fun hasTaskKey(url:String?)=url!=null && url==taskEndpoint && prefs.contains("live_task_bearer")
-
-    fun saveTaskSettings(url:String,model:String,key:String):Boolean {
-        val normalized=LiveTaskComposer.endpoint(url.trim())
-        val trimmedModel=model.trim()
-        if(liveTaskSettingsStatus(normalized,trimmedModel,key,hasTaskKey(normalized),trimmedModel==taskModel)
-            !=LiveTaskSettingsStatus.READY) return false
-        val target=checkNotNull(normalized)
-        val record=if(key.isEmpty()) prefs.getString("live_task_bearer",null)
-            else LiveSecretStore.seal(taskScope(target),key)
-        if(record==null) {notice="Pocket couldn’t securely store the task API key.";return false}
-        if(!prefs.edit().putString("live_task_endpoint",target).putString("live_task_model",trimmedModel)
-                .putString("live_task_bearer",record).commit()) {
-            notice="Could not save task API settings."
-            return false
-        }
-        stop()
-        taskEndpoint=target
-        taskModel=trimmedModel
-        return true
-    }
-
-    fun clearTaskSettings() {
-        stop()
-        if(!prefs.edit().remove("live_task_endpoint").remove("live_task_model")
-                .remove("live_task_bearer").commit()) {
-            notice="Could not remove task API settings."
-            return
-        }
-        taskEndpoint=null
-        taskModel=""
-    }
 
     private fun voiceScope(profile:LiveVoiceProfile,url:String)="voice\n${profile.name}\n$url"
 
@@ -185,8 +136,6 @@ internal class PocketLiveVoice(
         }
         profile=LiveVoiceProfile.RELAY_TICKET
         endpoint=null
-        taskEndpoint=null
-        taskModel=""
         testTrace.clear()
         return true
     }
