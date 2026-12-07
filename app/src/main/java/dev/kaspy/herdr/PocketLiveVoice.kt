@@ -62,14 +62,13 @@ internal class PocketLiveVoice(
     private val handler=Handler(Looper.getMainLooper())
     private data class Lease(
         val anchor:LucidLiveAnchor,val profile:LiveVoiceProfile,
-        val taskUrl:String,val taskModel:String,val trace:LiveTestTrace,
+        val trace:LiveTestTrace,
     ) {
         var foreground:LiveVoiceForegroundLeaseGate.Lease?=null
         var routeWatch:Job?=null
         var engine:LiveVoiceEngine?=null
         var job:Job?=null
         var request:Job?=null
-        var taskKey:String?=null
         val delegations=LiveDelegationLedger()
     }
     private val diagnostics=LiveDiagnostics()
@@ -202,10 +201,6 @@ internal class PocketLiveVoice(
             notice="Set up your Live endpoint in Settings first."
             return
         }
-        if(!hasTaskKey(taskEndpoint) || !LiveTaskComposer.validModel(taskModel)) {
-            notice="Set up the task-drafting API in Settings first."
-            return
-        }
         notice=null
         when(profile.startAction()) {
             LiveVoiceStartAction.START_DIRECT -> start(activity,anchor,"")
@@ -229,9 +224,7 @@ internal class PocketLiveVoice(
             !anchor.same(currentAnchor()) || lease!=null ||
             (mode.startAction()==LiveVoiceStartAction.ENTER_TICKET && !LiveVoiceProtocol.validTicket(ticket))) return
         ticketAnchor=null
-        val taskUrl=taskEndpoint ?: return
-        val taskRecord=prefs.getString("live_task_bearer",null)
-        val active=Lease(anchor,mode,taskUrl,taskModel,testTrace)
+        val active=Lease(anchor,mode,testTrace)
         lease=active
         diagnostics.call(mode)
         phase=LiveVoiceUiPhase.CONNECTING
@@ -273,16 +266,7 @@ internal class PocketLiveVoice(
                     return@launch
                 }
                 ensure(active)
-                val draftingKey=withContext(Dispatchers.IO) {LiveSecretStore.open(taskScope(taskUrl),taskRecord)}
-                ensure(active)
-                if(draftingKey==null) {
-                    diagnostics.event(LiveDiagnostics.Event.KEY_UNLOCK_FAILED)
-                    fail(active,"Could not unlock the task API key. Enter it again in Settings.")
-                    return@launch
-                }
-                active.taskKey=draftingKey
                 active.trace.protect(liveKey)
-                active.trace.protect(draftingKey)
                 active.engine=LiveVoiceEngine(relay,liveKey,app,mode,onState={ state ->
                     handler.post {
                         if(lease!==active) return@post
@@ -359,17 +343,13 @@ internal class PocketLiveVoice(
                 return@launch
             }
             ensure(active)
-            val key=active.taskKey ?: return@launch
-            val draft=withContext(Dispatchers.IO) {
-                LiveTaskComposer.compose(active.taskUrl,active.taskModel,key,snapshot,trace=active.trace,delegationId=id)
-            }
-            ensure(active)
-            if(draft==null) {
-                diagnostics.event(LiveDiagnostics.Event.TASK_DRAFT_UNAVAILABLE)
-                say(active,id,"Pocket could not draft a clear task. Please restate it or check the task API settings. Nothing was sent.")
+            val prompt=LucidVoicePrompt.fromTranscript(snapshot)
+            if(prompt==null) {
+                diagnostics.handoffRejected(LiveHandoffPolicy.Rejection.INVALID_PROMPT)
+                say(active,id,"The voice request was invalid or too long. Nothing was sent.")
                 return@launch
             }
-            submitTurn(active,id,draft)
+            submitTurn(active,id,prompt)
         }
     }
 
@@ -569,7 +549,6 @@ internal class PocketLiveVoice(
         micMuted=false
         audioNotice=null
         level=0f
-        active?.taskKey=null
         active?.request?.cancel()
         active?.routeWatch?.cancel()
         active?.job?.cancel()

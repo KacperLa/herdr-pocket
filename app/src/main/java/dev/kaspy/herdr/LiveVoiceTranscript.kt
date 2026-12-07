@@ -1,8 +1,40 @@
 package dev.kaspy.herdr
 
 internal object LucidVoicePrompt {
-    fun valid(text:String)=text.length in 1..4000 && text.trim()==text &&
+    const val MAX_LENGTH=4000
+    private const val LIVE_CALL_PREFIX=
+        "[Note: this message is a delegation from a live spoken conversation. " +
+        "The text is a voice transcript and may contain mis-hearings, hesitations, or later corrections; follow the caller's latest clear intent. " +
+        "Your reply will be spoken aloud by a voice model that paraphrases it: answer in plain conversational sentences, keep it short, and avoid markdown, bullet lists, or code blocks when possible.]"
+
+    fun valid(text:String)=text.length in 1..MAX_LENGTH && text.trim()==text &&
         !text.startsWith("-") && text.none {it.isISOControl() || it=='\u2028' || it=='\u2029'}
+
+    fun fromTranscript(snapshot:LiveVoiceTranscript.Snapshot):String? {
+        val request=LiveVoiceTranscript.normalize(snapshot.request)
+        if(request.isEmpty()) return null
+        val requestPart="Current caller request: $request"
+        val base="$LIVE_CALL_PREFIX $requestPart"
+        if(base.length>MAX_LENGTH) return null
+
+        val contextParts=ArrayDeque<String>()
+        val contextHeader="Recent live call context: "
+        val separator=" | "
+        var contextLen=0
+        for(line in snapshot.context.asReversed()) {
+            val text=LiveVoiceTranscript.normalize(line.text)
+            if(text.isEmpty()) continue
+            val speaker=if(line.role=="user") "Caller" else "Voice"
+            val entry="$speaker: $text"
+            val added=entry.length + if(contextParts.isEmpty()) contextHeader.length + 1 else separator.length
+            if(base.length + contextLen + added > MAX_LENGTH) break
+            contextParts.addFirst(entry)
+            contextLen+=added
+        }
+        val prompt=if(contextParts.isEmpty()) base
+            else "$LIVE_CALL_PREFIX $contextHeader${contextParts.joinToString(separator)} $requestPart"
+        return prompt.takeIf(::valid)
+    }
 }
 
 internal class LiveVoiceTranscript {
