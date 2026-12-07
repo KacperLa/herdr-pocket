@@ -79,7 +79,10 @@ internal class LucidVoiceLink(
 
     fun isCurrent(completion:Completion)=available && completion.epoch==epoch
 
-    suspend fun submit(prompt:String,onProgress:(String)->Unit):Completion? {
+    suspend fun submit(prompt:String,onProgress:(String)->Unit):Completion? =
+        submit(prompt,{},onProgress)
+
+    suspend fun submit(prompt:String,onConfirmed:()->Unit,onProgress:(String)->Unit):Completion? {
         val send=sender ?: return null
         if(turn!=null || !LucidVoicePrompt.valid(prompt)) return null
         val active=Turn(UUID.randomUUID().toString(),prompt,++epoch,onProgress)
@@ -87,6 +90,7 @@ internal class LucidVoiceLink(
         try {
             if(!send(active.id,prompt)) return null
             if(!withTimeout(confirmationTimeoutMs) {active.confirmed.await()}) return null
+            onConfirmed()
             // Once confirmed, await the actual turn outcome (even while awaiting permission).
             return awaitOutcome(active)?.takeIf(::isCurrent)
         } finally {

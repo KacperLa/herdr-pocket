@@ -18,6 +18,25 @@ class LucidVoiceLinkTest {
     private fun frame(type:String,vararg fields:Pair<String,Any>)=
         JSONObject().put("type",type).also {row -> fields.forEach {(key,value)->row.put(key,value)}}
 
+    @Test fun confirmReceiptBeforeTurnCompletesAndNotOnAckAlone() = runBlocking {
+        val link=LucidVoiceLink()
+        var id=""
+        var confirmed=0
+        link.bind("one") {request,_ -> id=request;true}
+        val result=async(start=CoroutineStart.UNDISPATCHED) {
+            link.submit("Review this",onConfirmed={confirmed++}) {}
+        }
+        link.event(frame("ack","id" to id,"ok" to true))
+        kotlinx.coroutines.yield()
+        assertEquals(0,confirmed)
+        link.event(frame("user","id" to id,"text" to "Review this"))
+        kotlinx.coroutines.yield()
+        assertEquals(1,confirmed)
+        assertFalse(result.isCompleted)
+        link.unbind()
+        assertNull(result.await())
+    }
+
     @Test fun onlyTheCorrelatedHostedTurnCanBeReadBack() = runBlocking {
         val link=LucidVoiceLink()
         var id=""

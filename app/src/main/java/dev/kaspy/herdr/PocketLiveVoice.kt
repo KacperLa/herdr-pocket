@@ -38,18 +38,6 @@ internal fun liveVoiceConnectionStatus(profile:LiveVoiceProfile,normalizedUrl:St
         LiveVoiceConnectionStatus.UNCHANGED else LiveVoiceConnectionStatus.READY
 }
 
-internal enum class LiveTaskSettingsStatus { INVALID_URL, INVALID_MODEL, MISSING_KEY, INVALID_KEY, UNCHANGED, READY }
-
-internal fun liveTaskSettingsStatus(
-    normalizedUrl:String?,model:String,key:String,hasSavedKey:Boolean,sameModel:Boolean,
-):LiveTaskSettingsStatus {
-    if(normalizedUrl==null) return LiveTaskSettingsStatus.INVALID_URL
-    if(!LiveTaskComposer.validModel(model)) return LiveTaskSettingsStatus.INVALID_MODEL
-    if(key.isEmpty() && !hasSavedKey) return LiveTaskSettingsStatus.MISSING_KEY
-    if(key.isNotEmpty() && !LiveVoiceProtocol.validBearer(key)) return LiveTaskSettingsStatus.INVALID_KEY
-    return if(key.isEmpty() && sameModel) LiveTaskSettingsStatus.UNCHANGED else LiveTaskSettingsStatus.READY
-}
-
 // GPT-Live accepts one commentary append per delegation, so interim stop notices
 // are sent only on FOSS-Live; terminal cancellation or reply still runs on all profiles.
 internal fun supportsLiveStopNotices(profile:LiveVoiceProfile)=profile==LiveVoiceProfile.FOSS_LIVE
@@ -62,14 +50,14 @@ internal class PocketLiveVoice(
     private val handler=Handler(Looper.getMainLooper())
     private data class Lease(
         val anchor:LucidLiveAnchor,val profile:LiveVoiceProfile,
-        val taskUrl:String,val taskModel:String,val trace:LiveTestTrace,
+        val trace:LiveTestTrace,
     ) {
         var foreground:LiveVoiceForegroundLeaseGate.Lease?=null
         var routeWatch:Job?=null
         var engine:LiveVoiceEngine?=null
         var job:Job?=null
         var request:Job?=null
-        var taskKey:String?=null
+        var livePreambleSent=false
         val delegations=LiveDelegationLedger()
     }
     private val diagnostics=LiveDiagnostics()
@@ -113,43 +101,6 @@ internal class PocketLiveVoice(
     // The saved endpoint and selected protocol determine whether the toolbar can offer Start.
     val canStartFromDock:Boolean get() = endpoint!=null &&
         (profile==LiveVoiceProfile.RELAY_TICKET || prefs.getString("live_bearer",null)!=null)
-    var taskEndpoint by mutableStateOf(prefs.getString("live_task_endpoint",null)?.let(LiveTaskComposer::endpoint))
-        private set
-    var taskModel by mutableStateOf(prefs.getString("live_task_model","").orEmpty())
-        private set
-    private fun taskScope(url:String)="delegation composer\n$url"
-    fun hasTaskKey(url:String?)=url!=null && url==taskEndpoint && prefs.contains("live_task_bearer")
-
-    fun saveTaskSettings(url:String,model:String,key:String):Boolean {
-        val normalized=LiveTaskComposer.endpoint(url.trim())
-        val trimmedModel=model.trim()
-        if(liveTaskSettingsStatus(normalized,trimmedModel,key,hasTaskKey(normalized),trimmedModel==taskModel)
-            !=LiveTaskSettingsStatus.READY) return false
-        val target=checkNotNull(normalized)
-        val record=if(key.isEmpty()) prefs.getString("live_task_bearer",null)
-            else LiveSecretStore.seal(taskScope(target),key)
-        if(record==null) {notice="Pocket couldn’t securely store the task API key.";return false}
-        if(!prefs.edit().putString("live_task_endpoint",target).putString("live_task_model",trimmedModel)
-                .putString("live_task_bearer",record).commit()) {
-            notice="Could not save task API settings."
-            return false
-        }
-        stop()
-        taskEndpoint=target
-        taskModel=trimmedModel
-        return true
-    }
-
-    fun clearTaskSettings() {
-        stop()
-        if(!prefs.edit().remove("live_task_endpoint").remove("live_task_model")
-                .remove("live_task_bearer").commit()) {
-            notice="Could not remove task API settings."
-            return
-        }
-        taskEndpoint=null
-        taskModel=""
-    }
 
     private fun voiceScope(profile:LiveVoiceProfile,url:String)="voice\n${profile.name}\n$url"
 
@@ -185,8 +136,6 @@ internal class PocketLiveVoice(
         }
         profile=LiveVoiceProfile.RELAY_TICKET
         endpoint=null
-        taskEndpoint=null
-        taskModel=""
         testTrace.clear()
         return true
     }
@@ -200,10 +149,6 @@ internal class PocketLiveVoice(
         val anchor=currentAnchor()?.takeIf {it.route===route} ?: return
         if(!canStartFromDock) {
             notice="Set up your Live endpoint in Settings first."
-            return
-        }
-        if(!hasTaskKey(taskEndpoint) || !LiveTaskComposer.validModel(taskModel)) {
-            notice="Set up the task-drafting API in Settings first."
             return
         }
         notice=null
@@ -229,9 +174,7 @@ internal class PocketLiveVoice(
             !anchor.same(currentAnchor()) || lease!=null ||
             (mode.startAction()==LiveVoiceStartAction.ENTER_TICKET && !LiveVoiceProtocol.validTicket(ticket))) return
         ticketAnchor=null
-        val taskUrl=taskEndpoint ?: return
-        val taskRecord=prefs.getString("live_task_bearer",null)
-        val active=Lease(anchor,mode,taskUrl,taskModel,testTrace)
+        val active=Lease(anchor,mode,testTrace)
         lease=active
         diagnostics.call(mode)
         phase=LiveVoiceUiPhase.CONNECTING
@@ -273,16 +216,7 @@ internal class PocketLiveVoice(
                     return@launch
                 }
                 ensure(active)
-                val draftingKey=withContext(Dispatchers.IO) {LiveSecretStore.open(taskScope(taskUrl),taskRecord)}
-                ensure(active)
-                if(draftingKey==null) {
-                    diagnostics.event(LiveDiagnostics.Event.KEY_UNLOCK_FAILED)
-                    fail(active,"Could not unlock the task API key. Enter it again in Settings.")
-                    return@launch
-                }
-                active.taskKey=draftingKey
                 active.trace.protect(liveKey)
-                active.trace.protect(draftingKey)
                 active.engine=LiveVoiceEngine(relay,liveKey,app,mode,onState={ state ->
                     handler.post {
                         if(lease!==active) return@post
@@ -359,17 +293,13 @@ internal class PocketLiveVoice(
                 return@launch
             }
             ensure(active)
-            val key=active.taskKey ?: return@launch
-            val draft=withContext(Dispatchers.IO) {
-                LiveTaskComposer.compose(active.taskUrl,active.taskModel,key,snapshot,trace=active.trace,delegationId=id)
-            }
-            ensure(active)
-            if(draft==null) {
-                diagnostics.event(LiveDiagnostics.Event.TASK_DRAFT_UNAVAILABLE)
-                say(active,id,"Pocket could not draft a clear task. Please restate it or check the task API settings. Nothing was sent.")
+            val prompt=LucidVoicePrompt.fromTranscript(snapshot,continued=active.livePreambleSent)
+            if(prompt==null) {
+                diagnostics.handoffRejected(LiveHandoffPolicy.Rejection.INVALID_PROMPT)
+                say(active,id,"The voice request was invalid or too long. Nothing was sent.")
                 return@launch
             }
-            submitTurn(active,id,draft)
+            submitTurn(active,handoff,prompt)
         }
     }
 
@@ -382,7 +312,8 @@ internal class PocketLiveVoice(
         return true
     }
 
-    private suspend fun submitTurn(active:Lease,id:String,draft:String) {
+    private suspend fun submitTurn(active:Lease,handoff:LiveDelegationLedger.Handoff,draft:String) {
+        val id=handoff.id
         val sharingProgress=AtomicBoolean(true)
         var mayHaveSent=false
         try {
@@ -396,7 +327,7 @@ internal class PocketLiveVoice(
             diagnostics.event(LiveDiagnostics.Event.DELEGATION_SUBMIT_ATTEMPTED)
             mayHaveSent=true
             val completion=try {
-                lucid.submit(draft) {progress ->
+                lucid.submit(draft,onConfirmed={active.delegations.markSent(handoff)}) {progress ->
                     if(progress==LucidVoiceLink.STOPPING || progress==LucidVoiceLink.STOP_REQUESTED) {
                         if(!supportsLiveStopNotices(active.profile)) return@submit
                         // Reserve before dispatch: even an unconfirmed notice may have reached Live.
@@ -433,6 +364,7 @@ internal class PocketLiveVoice(
                     }
                 }
             } catch(stopped:LucidVoiceLink.TurnStopped) {
+                active.livePreambleSent=true
                 sharingProgress.set(false)
                 stopNotice?.join()
                 reportTermination(active,id,afterToolRejection=false)
@@ -445,6 +377,7 @@ internal class PocketLiveVoice(
                 say(active,id,"Pocket could not verify a completed Lucid reply. Check Lucid chat before trying again.")
                 return
             }
+            active.livePreambleSent=true
             val reply=completion.text
             if(reply==null) {
                 reportTermination(active,id,afterToolRejection=true)
@@ -569,7 +502,6 @@ internal class PocketLiveVoice(
         micMuted=false
         audioNotice=null
         level=0f
-        active?.taskKey=null
         active?.request?.cancel()
         active?.routeWatch?.cancel()
         active?.job?.cancel()

@@ -73,26 +73,6 @@ class LiveVoiceSettingsUpgradeTest {
             liveVoiceConnectionStatus(relay,url,"",false,true))
     }
 
-    @Test fun taskSettingsAutosaveRejectsInvalidKeyAndKeepsUnchangedSettings() {
-        val url=LiveTaskComposer.endpoint("https://tasks.example/v1")
-        assertEquals(LiveTaskSettingsStatus.INVALID_URL,
-            liveTaskSettingsStatus(null,"mock-model","valid-key",false,false))
-        assertEquals(LiveTaskSettingsStatus.INVALID_MODEL,
-            liveTaskSettingsStatus(url,"bad model","valid-key",false,false))
-        assertEquals(LiveTaskSettingsStatus.MISSING_KEY,
-            liveTaskSettingsStatus(url,"mock-model","",false,false))
-        assertEquals(LiveTaskSettingsStatus.INVALID_KEY,
-            liveTaskSettingsStatus(url,"mock-model","Bearer bad key",true,true))
-        assertEquals(LiveTaskSettingsStatus.INVALID_KEY,
-            liveTaskSettingsStatus(url,"mock-model","line1\nline2",false,false))
-        assertEquals(LiveTaskSettingsStatus.UNCHANGED,
-            liveTaskSettingsStatus(url,"mock-model","",true,true))
-        assertEquals(LiveTaskSettingsStatus.READY,
-            liveTaskSettingsStatus(url,"next-model","",true,false))
-        assertEquals(LiveTaskSettingsStatus.READY,
-            liveTaskSettingsStatus(url,"mock-model","replacement-key",true,true))
-    }
-
     @Test fun clearStoredSettingsRemovesLiveAndTaskKeysOnly() {
         val kept=mapOf("unrelated" to 8,"host_key" to "keep")
         val preferences=(kept+mapOf(

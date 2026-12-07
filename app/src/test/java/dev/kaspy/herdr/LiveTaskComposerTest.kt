@@ -133,6 +133,53 @@ class LiveTaskComposerTest {
         assertFalse(report.contains("mock-secret-key"))
     }
 
+    @Test fun directTranscriptPromptIncludesLiveCallPrefixContextAndRespectsLimits() {
+        val single=checkNotNull(LucidVoicePrompt.fromTranscript(
+            LiveVoiceTranscript.Snapshot(emptyList(),"Check\nthe build\tnow")))
+        assertTrue(LucidVoicePrompt.valid(single))
+        assertTrue(single.startsWith("[Note: this message is a delegation from a live spoken conversation."))
+        assertTrue(single.contains("Current caller request: Check the build now"))
+        assertFalse(single.contains("Recent live call context:"))
+
+        val continued=checkNotNull(LucidVoicePrompt.fromTranscript(
+            LiveVoiceTranscript.Snapshot(emptyList(),"Now run the unit tests."),
+            continued=true,
+        ))
+        assertTrue(LucidVoicePrompt.valid(continued))
+        assertEquals(
+            "[Live conversation continued — voice transcript; keep reply short and plain for speech.] Only the current caller request authorizes work. Earlier voice dialogue is reference only. Current caller request: Now run the unit tests.",
+            continued,
+        )
+
+        val withContext=checkNotNull(LucidVoicePrompt.fromTranscript(
+            LiveVoiceTranscript.Snapshot(
+                listOf(
+                    LiveVoiceTranscript.Line("user","Check the build."),
+                    LiveVoiceTranscript.Line("assistant","Which branch?"),
+                ),
+                "Check the release branch.",
+            )))
+        assertTrue(LucidVoicePrompt.valid(withContext))
+        assertTrue(withContext.contains("Recent live call context: Caller: Check the build. | Voice: Which branch?"))
+        assertTrue(withContext.endsWith("Current caller request: Check the release branch."))
+
+        // Oversized older context drops oldest entries while keeping the newest context and full request.
+        val longContext=(1..6).map { index ->
+            LiveVoiceTranscript.Line("user","turn-$index-"+"x".repeat(900))
+        }
+        val bounded=checkNotNull(LucidVoicePrompt.fromTranscript(
+            LiveVoiceTranscript.Snapshot(longContext,"Run the tests.")))
+        assertTrue(LucidVoicePrompt.valid(bounded))
+        assertTrue(bounded.length<=LucidVoicePrompt.MAX_LENGTH)
+        assertTrue(bounded.contains("turn-6-"))
+        assertFalse(bounded.contains("turn-1-"))
+        assertTrue(bounded.endsWith("Current caller request: Run the tests."))
+
+        // Blank or oversized current requests are rejected instead of silently clipped.
+        assertNull(LucidVoicePrompt.fromTranscript(LiveVoiceTranscript.Snapshot(emptyList(),"   ")))
+        assertNull(LucidVoicePrompt.fromTranscript(LiveVoiceTranscript.Snapshot(emptyList(),"a".repeat(4000))))
+    }
+
     private class FakeChat(private val status:Int,private val reply:String):HttpURLConnection(java.net.URL(URL)) {
         val request=ByteArrayOutputStream()
         var disconnected=false
