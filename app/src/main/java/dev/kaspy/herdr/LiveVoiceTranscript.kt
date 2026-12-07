@@ -6,15 +6,18 @@ internal object LucidVoicePrompt {
         "[Note: this message is a delegation from a live spoken conversation. " +
         "The text is a voice transcript and may contain mis-hearings, hesitations, or later corrections; follow the caller's latest clear intent. " +
         "Your reply will be spoken aloud by a voice model that paraphrases it: answer in plain conversational sentences, keep it short, and avoid markdown, bullet lists, or code blocks when possible.]"
+    private const val LIVE_CALL_CONTINUED_PREFIX=
+        "[Live conversation continued — voice transcript; keep reply short and plain for speech.]"
 
     fun valid(text:String)=text.length in 1..MAX_LENGTH && text.trim()==text &&
         !text.startsWith("-") && text.none {it.isISOControl() || it=='\u2028' || it=='\u2029'}
 
-    fun fromTranscript(snapshot:LiveVoiceTranscript.Snapshot):String? {
+    fun fromTranscript(snapshot:LiveVoiceTranscript.Snapshot,continued:Boolean=false):String? {
         val request=LiveVoiceTranscript.normalize(snapshot.request)
         if(request.isEmpty()) return null
+        val prefix=if(continued) LIVE_CALL_CONTINUED_PREFIX else LIVE_CALL_PREFIX
         val requestPart="Current caller request: $request"
-        val base="$LIVE_CALL_PREFIX $requestPart"
+        val base="$prefix $requestPart"
         if(base.length>MAX_LENGTH) return null
 
         val contextParts=ArrayDeque<String>()
@@ -32,7 +35,7 @@ internal object LucidVoicePrompt {
             contextLen+=added
         }
         val prompt=if(contextParts.isEmpty()) base
-            else "$LIVE_CALL_PREFIX $contextHeader${contextParts.joinToString(separator)} $requestPart"
+            else "$prefix $contextHeader${contextParts.joinToString(separator)} $requestPart"
         return prompt.takeIf(::valid)
     }
 }

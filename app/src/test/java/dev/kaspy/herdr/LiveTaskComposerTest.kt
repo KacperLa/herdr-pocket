@@ -141,6 +141,16 @@ class LiveTaskComposerTest {
         assertTrue(single.contains("Current caller request: Check the build now"))
         assertFalse(single.contains("Recent live call context:"))
 
+        val continued=checkNotNull(LucidVoicePrompt.fromTranscript(
+            LiveVoiceTranscript.Snapshot(emptyList(),"Now run the unit tests."),
+            continued=true,
+        ))
+        assertTrue(LucidVoicePrompt.valid(continued))
+        assertEquals(
+            "[Live conversation continued — voice transcript; keep reply short and plain for speech.] Current caller request: Now run the unit tests.",
+            continued,
+        )
+
         val withContext=checkNotNull(LucidVoicePrompt.fromTranscript(
             LiveVoiceTranscript.Snapshot(
                 listOf(
