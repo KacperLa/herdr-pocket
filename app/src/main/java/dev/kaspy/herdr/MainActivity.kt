@@ -756,7 +756,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
 
     internal fun appForegrounded() {
         if(sshNavigation!=SshNavigation.Session || demo || offeredTrust!=null ||
-            hostKeyMismatch || keyPickerOwner!=null) return
+            hostKeyMismatch || keyPickerOwner!=null || terminalAttachFailure!=null) return
         when(sshForegroundAction(ssh.transportIdentity()!=null,showAgentSwitcher,switchBusy || checkingLucid,
             busy,hostPrefs.getBoolean("startup_manually_disconnected",false))) {
             SshForegroundAction.REFRESH -> refreshAgents()
@@ -1240,6 +1240,8 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         private set
     internal var terminalAttachFailure by mutableStateOf<String?>(null)
         private set
+
+    internal fun dismissTerminalAttachFailure() = clearTerminalAttachNotice()
 
     private fun clearTerminalAttachNotice() {
         remoteAttachPreview=""
@@ -1913,7 +1915,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         val operation=ssh.switchPty(command,cols,rows,tui=remote==null && backend==AgentBackend.TUI,
             remote=remote!=null)
         if(operation==null) {
-            switchMessage=when {
+            terminalAttachFailure=when {
                 newlyCreated && cold -> "The shell was created but did not open. Refresh to find it."
                 newlyCreated -> "The shell was created but did not open. Refresh to find it. Your current terminal is unchanged."
                 cold -> "The SSH connection is not ready. Refresh and try again."
@@ -1929,7 +1931,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
         }
         switchCandidate=session
         switchingNewTerminal=newlyCreated
-        switchMessage="Opening ${session.name}…"
+        switchMessage=""
         beginSwitch(operation) { result -> when(result) {
             is SshOperationResult.Switched -> acceptSwitch(command,remote!=null)
             is SshOperationResult.Failed -> switchFailed(operation,result.message)
@@ -1938,12 +1940,12 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun switchFailed(id:Long,message:String) {
-        if(switchCandidate?.remoteMachine!=null) terminalAttachFailure=message
+        terminalAttachFailure=if(switchingNewTerminal) "The shell was created but could not open. $message" else message
         clearColdAttach()
         if(switchOperation==id) switchOperation=null
         switchCandidate=null
         pendingWatchTerminal=null
-        switchMessage=if(switchingNewTerminal) "The shell was created but could not open. Your current terminal is unchanged." else message
+        switchMessage=""
         switchingNewTerminal=false
         if(showAgentSwitcher) pumpRemoteProbes()
     }
@@ -2421,6 +2423,7 @@ class PocketModel(app: Application) : AndroidViewModel(app) {
                 val closingBackend=listedBackend
                 reconnectOffered=event.exitStatus!=0
                 clearPendingSave();clearResume();rememberCandidate=null;busy=false
+                if(attachError!=null) terminalAttachFailure=attachError
                 if(listing) {
                     listing=false
                     if(event.exitStatus==0) try {
@@ -2895,11 +2898,48 @@ class MainActivity : ComponentActivity() {
     is SshNavigation.Edit -> { key(route) { SshHostEditorScreen(m,route.id,chooseKey) }; return }
     SshNavigation.Session -> Unit
  }
+ m.terminalAttachFailure?.let { message ->
+    PocketDialog(onDismissRequest=m::dismissTerminalAttachFailure,
+        title={Text("Couldn’t open terminal")},
+        text={
+            Column(Modifier.heightIn(max=250.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                Text(message)
+                if(m.remoteAttachPreview.isNotBlank()) {
+                    Text("SSH output",style=MaterialTheme.typography.labelLarge)
+                    Text(m.remoteAttachPreview,fontFamily=androidx.compose.ui.text.font.FontFamily.Monospace)
+                }
+            }
+        },
+        confirmButton={TextButton(onClick=m::dismissTerminalAttachFailure) {Text("OK")}})
+ }
  m.terminalRecovery?.let { recovery ->
     FrozenTerminalScreen(m,recovery)
     return
  }
  val opening=m.terminalOpening
+ var showOpeningProgress by remember(opening) {mutableStateOf(false)}
+ LaunchedEffect(opening) {
+    if(opening!=null) {
+        delay(220)
+        showOpeningProgress=true
+    }
+ }
+ if(opening!=null && m.showAgentSwitcher &&
+    !showIncumbentDuringAttach(opening.remote,m.terminalVisible,showOpeningProgress)) {
+    AgentSwitcher(m,rosterView,{rosterView=it},if(rosterView==AgentRosterView.AGENTS) agentsScroll else spacesScroll)
+    if(showOpeningProgress) {
+        PocketDialog(onDismissRequest=m::cancelTerminalOpening,title={Text("Opening ${opening.title}")},
+            text={
+                Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if(m.remoteAttachPreview.isNotBlank()) RemoteAttachOutput(m.remoteAttachPreview)
+                }
+            },
+            confirmButton={TextButton(onClick=m::cancelTerminalOpening){Text(stringResource(android.R.string.cancel))}})
+    }
+    return
+ }
  if(opening?.agentChrome==true || opening==null && !m.showAgentSwitcher && m.terminalVisible && m.canSwitchAgents) {
     CoreTerminal(m,saveFile,uploadFile,opening,onBack={
         if(m.backFromTerminal()) rosterView=AgentRosterView.AGENTS
@@ -3698,13 +3738,8 @@ internal val pinnedStripArrangement = Arrangement.spacedBy(8.dp, Alignment.Cente
     }
     var showCreateOptions by remember {mutableStateOf(false)}
     var chooseWorkspace by remember {mutableStateOf(false)}
-    var showRemoteAttachOutput by remember {mutableStateOf(false)}
-    if(showRemoteAttachOutput && m.remoteAttachPreview.isNotBlank()) {
-        PocketDialog(onDismissRequest={showRemoteAttachOutput=false},title={Text("SSH output")},
-            text={RemoteAttachOutput(m.remoteAttachPreview)},
-            confirmButton={TextButton(onClick={showRemoteAttachOutput=false}) {Text("Done")}})
-    }
     BackHandler(onBack=when {
+        m.terminalOpening!=null -> m::cancelTerminalOpening
         chooseWorkspace -> { {chooseWorkspace=false} }
         m.renamingAgent!=null -> m::cancelRename
         else -> m::backToSshConnections
@@ -3746,7 +3781,7 @@ internal val pinnedStripArrangement = Arrangement.spacedBy(8.dp, Alignment.Cente
     var toolbarPx by remember {mutableIntStateOf(0)}
     val toolbarHeight=maxOf(64.dp,with(LocalDensity.current) {toolbarPx.toDp()})
     val fadeHeight=toolbarHeight+18.dp
-    val notice=agentRosterBanner(m.connectingRoster,m.checkingLucid,m.terminalAttachFailure ?: m.switchMessage)
+    val notice=agentRosterBanner(m.connectingRoster,m.checkingLucid,m.switchMessage)
     var noticePx by remember {mutableIntStateOf(0)}
     val noticeHeight=if(notice==null) 0.dp else with(LocalDensity.current) {noticePx.toDp()}
     val controlsBottom=toolbarHeight+noticeHeight
@@ -3896,9 +3931,6 @@ internal val pinnedStripArrangement = Arrangement.spacedBy(8.dp, Alignment.Cente
                         Row(verticalAlignment=Alignment.CenterVertically) {
                             Text(notice,fontSize=16.sp,modifier=Modifier.weight(1f).semantics {liveRegion=LiveRegionMode.Polite})
                             if(m.checkingLucid || m.connectingRoster) CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
-                        }
-                        if(m.terminalAttachFailure!=null && m.remoteAttachPreview.isNotBlank()) TextButton(onClick={showRemoteAttachOutput=true}) {
-                            Text("Show SSH output")
                         }
                         if(m.canRetryLucid) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
                             TextButton(onClick=m::openLucidRetryTerminal) {Text(stringResource(R.string.roster_open_terminal))}

@@ -1,6 +1,8 @@
 package dev.kaspy.herdr
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentSelectionTest {
@@ -31,4 +33,12 @@ class AgentSelectionTest {
             assertEquals(AgentSelection.UNAVAILABLE, agentSelection(row,listOf(active,other),null,pty,pty))
         }
     }
+    @Test fun anOpeningDoesNotShowATerminalUnlessItCanDimAnExistingRemoteSwitchIncumbent() {
+        assertFalse(showIncumbentDuringAttach(remote=false,terminalVisible=false,progressVisible=true))
+        assertFalse(showIncumbentDuringAttach(remote=false,terminalVisible=true,progressVisible=true))
+        assertFalse(showIncumbentDuringAttach(remote=true,terminalVisible=false,progressVisible=true))
+        assertFalse(showIncumbentDuringAttach(remote=true,terminalVisible=true,progressVisible=false))
+        assertTrue(showIncumbentDuringAttach(remote=true,terminalVisible=true,progressVisible=true))
+    }
+
 }
